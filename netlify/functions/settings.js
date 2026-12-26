@@ -10,6 +10,7 @@ import { listNotifications, deliverNotification } from "../lib/notification-deli
 import { SurveyError } from "../lib/survey-data.js";
 import { overview, surveyRows, surveyDetail, updateFollowup, exportSurveys } from "../lib/survey-management.js";
 import { changeLifecycle } from "../lib/survey-lifecycle.js";
+import { unreadCount, markSurveyRead } from "../lib/survey-unread.js";
 import { analytics } from "../lib/survey-analytics.js";
 
 const SETTINGS_KEY = "notification-settings";
@@ -39,6 +40,7 @@ export default async (req) => {
 
     if (req.method === "GET") {
       const url = new URL(req.url);
+      if (url.searchParams.get("view") === "unread") return json({ok:true,unread_count:await unreadCount()});
       if (url.searchParams.get("view") === "overview") return json({ok:true,overview:await overview()});
       if (url.searchParams.get("view") === "analytics") return json({ok:true,analytics:await analytics(Number(url.searchParams.get("months") ?? 6))});
       if (url.searchParams.get("view") === "notifications") {
@@ -74,6 +76,9 @@ export default async (req) => {
     }
     if (body?.action === "change_lifecycle" && exact("action","operation","items","confirmation")) {
       return json({ok:true,...await changeLifecycle(body.operation,body.items,body.confirmation)});
+    }
+    if (body?.action === "mark_read" && exact("action","id")) {
+      return json({ok:true,...await markSurveyRead(body.id)});
     }
     if (body?.action === "survey_detail" && exact("action","id")) {
       return json({ok:true,survey:await surveyDetail(body.id)});

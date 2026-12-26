@@ -76,7 +76,7 @@ export async function surveyRows(raw, page=1, exportMode=false, trashed=false) {
     ), page_ids AS (
       SELECT * FROM filtered ORDER BY COALESCE(deleted_at,submitted_at) DESC,id DESC LIMIT ${limit} OFFSET ${offset}
     ), page_rows AS (
-      SELECT r.id,r.submitted_at,r.deleted_at,r.lifecycle_version,r.customer_name,r.service_type,r.service_type_other,r.q1,r.q3_score,r.q4_score,r.q4_scale,r.q4_label,
+      SELECT r.id,r.submitted_at,r.deleted_at,r.lifecycle_version,r.admin_read_at,r.customer_name,r.service_type,r.service_type_other,r.q1,r.q3_score,r.q4_score,r.q4_scale,r.q4_label,
         r.needs_follow_up,p.followup_status,
         CASE WHEN ${exportMode}::boolean THEN r.source END AS source,
         CASE WHEN ${exportMode}::boolean THEN r.source_other END AS source_other,
@@ -102,7 +102,7 @@ export async function surveyRows(raw, page=1, exportMode=false, trashed=false) {
 export async function surveyDetail(id) {
   id=idOf(id);
   const [row]=await withRetry(sql=>sql`
-    SELECT r.id,r.submitted_at,r.deleted_at,r.lifecycle_version,r.customer_name,r.service_type,r.service_type_other,r.source,r.source_other,r.q1,r.q2,r.q2_extra,
+    SELECT r.id,r.submitted_at,r.deleted_at,r.lifecycle_version,r.admin_read_at,r.customer_name,r.service_type,r.service_type_other,r.source,r.source_other,r.q1,r.q2,r.q2_extra,
       r.q3_score,r.q4_score,r.q4_scale,r.q4_label,r.q5,r.q6,r.needs_follow_up,r.follow_up_reasons,
       COALESCE(f.status,CASE WHEN r.needs_follow_up THEN 'pending' ELSE 'not_required' END) AS followup_status,
       COALESCE(f.note,'') AS followup_note,COALESCE(f.version,0) AS followup_version,f.updated_at AS followup_updated_at,

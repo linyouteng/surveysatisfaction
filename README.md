@@ -72,3 +72,6 @@ LINE 推播：
 ## Data Rev5｜數據統計與分析＋問卷回收桶
 
 新版後台仍為 `https://survey.naturaluncle.com/admin.html`，新增近 3/6/12 月服務品質分析、各清洗項目比較、刪除／還原／永久刪除（批次最多本頁 20 筆）。回收桶資料排除歷史、統計、CSV 及補發。部署前先完成既有 03/04（若未執行）及新增 `database/05-survey-lifecycle.sql`，再部署 Rev5。資料遷移不會刪除現有記錄。詳細操作、驗收，以及舊版回退的限制，請見 `Data-Rev5-數據分析與問卷回收桶-部署與驗收說明.md`。
+
+## Data Rev6｜顧客回饋未讀同步
+搭配 888 Survey Integration Rev2。部署前在問卷 Neon 執行 `database/06-survey-unread.sql`，先部署問卷網站再部署 888。詳細請見 `Data-Rev6-顧客回饋未讀同步-部署與驗收說明.md`。

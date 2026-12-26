@@ -187,6 +187,7 @@ function renderRows(rows){
    input.type="checkbox";input.dataset.id=r.id;input.setAttribute("aria-label","選取 "+(r.customer_name||"未填姓名")+" 的問卷");input.onchange=()=>toggleRow(r,input.checked);
    check.append(input,node("span","check-ui"));const cell=td(tr,"",check);cell.className="check-cell";
    name.append(node("span","row-name",r.customer_name||"未填姓名"),node("span","row-date",dateText(r.deleted_at||r.submitted_at)));
+   if(!r.deleted_at&&r.admin_read_at===null){const tag=node("span","survey-unread-tag","未讀");name.append(tag);tr.dataset.unreadId=r.id;}
    if(r.deleted_at)name.append(node("span","row-date","送出："+dateText(r.submitted_at)));td(tr,"顧客",name);
    const services=node("div","row-service");(r.service_type||[]).forEach(v=>services.append(node("span","service-chip",v)));if(!services.childElementCount)services.textContent="—";td(tr,"清洗項目",services);
    td(tr,"Q1 滿意度",r.q1||"—");td(tr,"Q3 表現",score(r.q3_score,5));td(tr,"Q4 推薦",score(r.q4_score,r.q4_scale));
@@ -280,7 +281,20 @@ $("detailPurge").onclick=()=>{if(detail?.deleted_at)performLifecycle("purge",[de
 
 async function loadDetail(id){
  if(detailBusy||!token)return;const g=epoch,n=++detailGen;detailBusy=true;detail=null;detailState="";$("detailBody").replaceChildren(node("p","muted","正在讀取問卷…"));$("detailTitle").textContent="問卷詳細紀錄";$("detailSubtitle").textContent="";$("reloadDetail").hidden=true;message("detailMessage");updateDetailSave();
- try{const r=await request("/api/settings",{action:"survey_detail",id});if(g===epoch&&n===detailGen)renderDetail(r.survey);}
+ try{const r=await request("/api/settings",{action:"survey_detail",id});if(g===epoch&&n===detailGen){
+   renderDetail(r.survey);
+   if(!r.survey.deleted_at&&r.survey.admin_read_at===null){
+     try{
+       const receipt=await request("/api/settings",{action:"mark_read",id});
+       if(g!==epoch||n!==detailGen)return;
+       if(!receipt.read_at)throw new Error("未收到已讀確認。");
+       detail.admin_read_at=receipt.read_at;
+       for(const row of pageRows)if(row.id===id)row.admin_read_at=receipt.read_at;
+       for(const tr of $("surveyRows").querySelectorAll("tr"))if(tr.dataset.unreadId===id){tr.querySelector(".survey-unread-tag")?.remove();delete tr.dataset.unreadId;}
+       
+     }catch(e){if(!e.stale&&g===epoch&&n===detailGen)message("detailMessage","內容已顯示，但未能確認已讀狀態；請重新讀取。","error");}
+   }
+ }}
  catch(e){if(!e.stale&&n===detailGen){$("detailBody").replaceChildren(node("p","muted","無法讀取問卷詳細內容。"));message("detailMessage",e.message,"error");}}
  finally{if(g===epoch&&n===detailGen){detailBusy=false;updateDetailSave();}}
 }
