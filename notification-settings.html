@@ -374,8 +374,9 @@
       button, .link-btn { width: 100%; }
     }
   </style>
+  <link rel="stylesheet" href="assets/survey-ui.css">
 </head>
-<body>
+<body class="settings-page">
   <main class="wrap">
     <section class="hero">
       <div class="badge">通知中心設定</div>
@@ -472,7 +473,7 @@
             <button class="btn-danger" id="resetBtn" type="button">恢復預設值</button>
             <a class="link-btn btn-secondary" href="index.html">返回問卷頁</a>
           </div>
-          <div class="message" id="message"></div>
+          <div class="message" id="message" role="status" aria-live="polite"></div>
         </div>
       </form>
 
@@ -501,6 +502,7 @@
     </section>
   </main>
 
+  <script src="assets/survey-ui.js"></script>
   <script>
     if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
       document.body.classList.add("dark");
@@ -542,6 +544,7 @@
         if (el.type === "checkbox") el.checked = Boolean(s[id]);
         else el.value = s[id];
       });
+      SurveyUI.refresh();
       updateStatus();
     }
 
@@ -577,7 +580,10 @@
       document.getElementById("quietNotice").textContent = s.lineQuietHoursEnabled
         ? `目前 LINE 靜音時段：${s.lineQuietStart} ～ ${s.lineQuietEnd}${quietNow ? "（現在正在靜音中）" : ""}`
         : "LINE 夜間靜音模式已關閉。";
-      document.getElementById("quietTimeBox").style.opacity = s.lineQuietHoursEnabled ? "1" : ".45";
+      document.getElementById("quietTimeBox").style.opacity = s.lineQuietHoursEnabled ? "1" : ".55";
+      document.getElementById("lineQuietStart").disabled = !s.lineQuietHoursEnabled;
+      document.getElementById("lineQuietEnd").disabled = !s.lineQuietHoursEnabled;
+      SurveyUI.refresh();
     }
 
     function authHeaders() {
@@ -585,24 +591,40 @@
       return token ? { Authorization: `Bearer ${token}` } : {};
     }
 
+    let settingsBusy = false;
+    function setMessage(text, state = "info", notify = false) {
+      message.textContent = text;
+      message.dataset.state = state;
+      if (notify) SurveyUI.toast(text, state);
+    }
+    function setSettingsBusy(busy) {
+      settingsBusy = busy;
+      document.getElementById("settingsForm").setAttribute("aria-busy", String(busy));
+      document.querySelectorAll("#settingsForm .actions button").forEach(button => button.disabled = busy);
+    }
+
     async function loadSettings() {
-      message.textContent = "正在讀取設定...";
+      if (settingsBusy) return;
+      setSettingsBusy(true);
+      setMessage("正在讀取設定…");
       try {
         const res = await fetch("/api/settings", { headers: authHeaders() });
         const json = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(json.error || `讀取失敗 (${res.status})`);
         applySettings(json.settings || defaultSettings);
-        message.textContent = "已讀取目前設定。";
+        setMessage("已讀取目前設定。", "success");
       } catch (err) {
         applySettings(defaultSettings);
-        message.textContent = `無法讀取後端設定，先顯示預設值：${err.message}`;
-      }
+        setMessage(`無法讀取後端設定，先顯示預設值：${err.message}`, "error");
+      } finally { setSettingsBusy(false); }
     }
 
     async function saveSettings(event) {
       event.preventDefault();
+      if (settingsBusy) return;
       const settings = getSettingsFromForm();
-      message.textContent = "正在儲存設定...";
+      setSettingsBusy(true);
+      setMessage("正在儲存設定…");
       try {
         const res = await fetch("/api/settings", {
           method: "POST",
@@ -612,22 +634,28 @@
         const json = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(json.error || `儲存失敗 (${res.status})`);
         applySettings(json.settings || settings);
-        message.textContent = "通知設定已儲存完成。";
+        setMessage("通知設定已儲存完成。", "success", true);
       } catch (err) {
-        localStorage.setItem("notificationSettingsDraft", JSON.stringify(settings));
-        message.textContent = `後端儲存失敗，已暫存在此瀏覽器：${err.message}`;
-      }
+        try {
+          localStorage.setItem("notificationSettingsDraft", JSON.stringify(settings));
+          setMessage(`後端儲存失敗，已暫存在此瀏覽器：${err.message}`, "error", true);
+        } catch (storageError) {
+          setMessage(`後端儲存失敗，無法暫存設定：${err.message}`, "error", true);
+        }
+      } finally { setSettingsBusy(false); }
     }
 
     document.getElementById("settingsForm").addEventListener("submit", saveSettings);
     document.getElementById("loadBtn").addEventListener("click", loadSettings);
     document.getElementById("resetBtn").addEventListener("click", () => {
       applySettings(defaultSettings);
-      message.textContent = "已恢復畫面預設值，按下「儲存通知設定」後才會寫入後端。";
+      setMessage("已恢復畫面預設值，按下「儲存通知設定」後才會寫入後端。", "info");
     });
     document.getElementById("saveTokenBtn").addEventListener("click", () => {
-      localStorage.setItem("notificationSettingsToken", adminToken.value.trim());
-      message.textContent = "Token 已儲存在此瀏覽器。";
+      try {
+        localStorage.setItem("notificationSettingsToken", adminToken.value.trim());
+        setMessage("Token 已儲存在此瀏覽器。", "success", true);
+      } catch (err) { setMessage("此瀏覽器無法保存 Token，仍可手動輸入使用。", "error", true); }
     });
 
     document.querySelectorAll("input").forEach((el) => el.addEventListener("change", updateStatus));

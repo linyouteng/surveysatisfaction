@@ -58,3 +58,8 @@ LINE 推播：
 - 不傳送問卷答案、姓名、聯絡資料或自由填寫內容至 GA4。
 - `notification-settings.html` 內部設定頁刻意不安裝 GA4。
 - 部署與驗收步驟請見 `GA4追蹤部署與驗收說明.md`。
+
+## Data Rev1｜Neon 問卷資料保存
+
+請先依 `Data-Rev1-Neon-部署與驗收說明.md` 建立 Neon 免費資料庫、執行 `database/01-schema.sql`，並在原 Netlify Site 設定 Functions 環境變數 `NEON_DATABASE_URL`，再部署本版本。
+問卷先於 Neon 保存，通知發送結果另外記錄；舊通知設定仍保留在 Netlify Blobs。

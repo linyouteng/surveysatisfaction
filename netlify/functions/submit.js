@@ -1,50 +1,29 @@
 import { getStore } from "@netlify/blobs";
+import { readSurvey, saveSurvey, updateNotificationStates, SurveyError } from "../lib/survey-data.js";
 
 // netlify/functions/submit.js
 // 信件內容美化版本（移除技術資訊與 JSON，時間顯示為台灣時間）
 // 通知用環境變數：BREVO_API_KEY, TO_EMAIL, FROM_EMAIL, LINE_CHANNEL_ACCESS_TOKEN, LINE_ADMIN_USER_ID
 // 可選：SITE_NAME
-// 注意：通知失敗不會阻擋客人送出表單
+// Data Rev1：先由 Neon 確認寫入，再發送通知；通知失敗不影響已儲存的問卷
+
+function json(payload, status = 200) {
+  return new Response(JSON.stringify(payload), {status, headers: {
+    "content-type": "application/json; charset=utf-8", "cache-control": "no-store"
+  }});
+}
+function savedResponse(saved, notifications = saved.notifications) {
+  return json({ok: true, responseId: saved.responseId, needsFollowUp: saved.needsFollowUp, notifications});
+}
 
 export default async (req, context) => {
+  let savedSurvey = null;
   try {
-    if (req.method !== "POST") {
-      return new Response(JSON.stringify({ error: "Method Not Allowed" }), {
-        status: 405,
-        headers: { "content-type": "application/json; charset=utf-8" },
-      });
-    }
-
-    // ---- 安全解析 body（支援 JSON / urlencoded / multipart） ----
-    const ct = (req.headers.get("content-type") || "").toLowerCase();
-    let data = {};
-
-    try {
-      if (ct.includes("application/json")) {
-        data = await req.json();
-      } else if (ct.includes("application/x-www-form-urlencoded")) {
-        const text = await req.text();
-        const params = new URLSearchParams(text);
-        data = accumulateEntries(params.entries());
-      } else if (ct.includes("multipart/form-data")) {
-        const form = await req.formData();
-        data = accumulateEntries(form.entries());
-      } else {
-        const text = await req.text();
-        try {
-          data = JSON.parse(text || "{}");
-        } catch {
-          data = Object.fromEntries(new URLSearchParams(text));
-        }
-      }
-    } catch {
-      const text = await req.text().catch(() => "");
-      try {
-        data = JSON.parse(text || "{}");
-      } catch {
-        data = Object.fromEntries(new URLSearchParams(text));
-      }
-    }
+    if (req.method !== "POST") return json({error: "Method Not Allowed"}, 405);
+    const record = await readSurvey(req);
+    const data = record.data;
+    const q4Info = getRecommendationInfo(data);
+    if (!q4Info.valid) throw new SurveyError("invalid_form", 400, "Q4 評分無效。");
 
     // ---- 環境變數與主旨 ----
     const siteName = process.env.SITE_NAME || "顧客滿意度調查";
@@ -75,8 +54,26 @@ export default async (req, context) => {
     const customerName =
       data.customer_name || data.name || data.line || data["姓名"] || "";
 
-    const followUpInfo = buildFollowUpInfo(data);
-    const npsLabel = getNpsLabel(data.q4);
+    const followUpInfo = buildFollowUpInfo(data, q4Info);
+    const notificationResults = {
+      brevo: brevoConfigured
+        ? emailNotificationsEnabled
+          ? "pending"
+          : "skipped_disabled"
+        : "skipped_missing_env",
+      line: lineConfigured
+        ? lineNotificationDisabled
+          ? "skipped_disabled"
+          : lineCurrentlyQuiet
+            ? "skipped_quiet_hours"
+            : "pending"
+        : "skipped_missing_env",
+    };
+
+    savedSurvey = await saveSurvey(record, q4Info, followUpInfo, notificationResults);
+    // 相同識別碼重送，只回傳既有的紀錄，不再次寄送通知。
+    if (!savedSurvey.created) return savedResponse(savedSurvey);
+
     const subjectPrefix = followUpInfo.needsFollowUp ? "【需要關注】" : "【服務滿意度】";
     const subject = `${subjectPrefix}新問卷回覆：${customerName || "未填姓名"}`;
 
@@ -91,7 +88,7 @@ export default async (req, context) => {
       q2: "Q2 服務人員專業程度",
       q2_extra: "Q2 補充說明",
       q3: "Q3 服務人員表現 (1-5 分)",
-      q4: "Q4 推薦意願 (1-10 分)",
+      q4: `Q4 推薦意願 (1-${q4Info.scale} 分)`,
       q5: "Q5 再次委託意願",
       q6: "Q6 其他建議 / 鼓勵",
     };
@@ -103,6 +100,8 @@ export default async (req, context) => {
       "submit",
       "userAgent",
       "submittedAt",
+      "q4_scale",
+      "submission_id",
     ]);
 
     const mergedData = { ...data };
@@ -160,13 +159,13 @@ export default async (req, context) => {
 
 
     // 送出時間（顯示為台灣時間）
-    const submittedAtRaw = data.submittedAt || new Date().toISOString();
+    const submittedAtRaw = savedSurvey.submittedAt;
     const submittedAtDisplay = formatTaiwanTime(submittedAtRaw);
 
     // 摘要用的幾個關鍵題目
     const q1 = data.q1 ? escapeHtml(String(data.q1)) : "未填";
     const q3 = data.q3 ? `${escapeHtml(String(data.q3))} / 5` : "未填";
-    const q4 = data.q4 ? `${escapeHtml(String(data.q4))} / 10` : "未填";
+    const q4 = escapeHtml(q4Info.display);
     const q5 = data.q5 ? escapeHtml(String(data.q5)) : "未填";
     const followUpReasonsHtml = followUpInfo.reasons
       .map((reason) => `<li style="margin:0 0 4px;">${escapeHtml(reason)}</li>`)
@@ -210,6 +209,9 @@ export default async (req, context) => {
                     <div style="margin-top:4px;font-size:12px;color:#6b7280;">
                       送出時間：<span>${escapeHtml(submittedAtDisplay)}</span>
                     </div>
+                    <div style="margin-top:4px;font-size:11px;color:#6b7280;overflow-wrap:anywhere;">
+                      問卷編號：${escapeHtml(savedSurvey.responseId)}
+                    </div>
                   </td>
                 </tr>
 
@@ -250,8 +252,8 @@ export default async (req, context) => {
                       <tr><td style="height:4px;font-size:0;line-height:0;"></td></tr>
                       <tr>
                         <td style="padding:8px 10px;border-radius:10px;border:1px solid #e5e7eb;background-color:#ffffff;">
-                          <div style="font-size:12px;color:#6b7280;margin-bottom:2px;">NPS 分類 / 追蹤狀態</div>
-                          <div style="font-size:14px;color:#111827;font-weight:600;">${escapeHtml(npsLabel)}｜${followUpInfo.needsFollowUp ? "需要主動關心" : "一般追蹤"}</div>
+                          <div style="font-size:12px;color:#6b7280;margin-bottom:2px;">推薦意願分類 / 追蹤狀態</div>
+                          <div style="font-size:14px;color:#111827;font-weight:600;">${escapeHtml(q4Info.label)}｜${followUpInfo.needsFollowUp ? "需要主動關心" : "一般追蹤"}</div>
                         </td>
                       </tr>
                     </table>
@@ -304,26 +306,12 @@ export default async (req, context) => {
       siteName,
       customerName,
       submittedAtDisplay,
+      responseId: savedSurvey.responseId,
       followUpInfo,
-      npsLabel,
+      q4Info,
       data,
       mergedData,
     });
-
-    const notificationResults = {
-      brevo: brevoConfigured
-        ? emailNotificationsEnabled
-          ? "pending"
-          : "skipped_disabled"
-        : "skipped_missing_env",
-      line: lineConfigured
-        ? lineNotificationDisabled
-          ? "skipped_disabled"
-          : lineCurrentlyQuiet
-            ? "skipped_quiet_hours"
-            : "pending"
-        : "skipped_missing_env",
-    };
 
     const tasks = [];
 
@@ -334,8 +322,8 @@ export default async (req, context) => {
             notificationResults.brevo = "sent";
           })
           .catch((err) => {
-            notificationResults.brevo = "failed";
-            console.error("Brevo notification failed:", err);
+            notificationResults.brevo = err?.deliveryStatus === "failed" ? "failed" : "unknown";
+            console.error("Brevo notification:", notificationResults.brevo);
           })
       );
     }
@@ -351,34 +339,37 @@ export default async (req, context) => {
             notificationResults.line = "sent";
           })
           .catch((err) => {
-            notificationResults.line = "failed";
-            console.error("LINE notification failed:", err);
+            notificationResults.line = err?.deliveryStatus === "failed" ? "failed" : "unknown";
+            console.error("LINE notification:", notificationResults.line);
           })
       );
     }
 
     await Promise.allSettled(tasks);
-
-    // 重點：不管通知成功/失敗，客人端都會得到成功，前端就會跳 thankyou.html
-    return new Response(
-      JSON.stringify({
-        ok: true,
-        needsFollowUp: followUpInfo.needsFollowUp,
-        notifications: notificationResults,
-      }),
-      {
-        status: 200,
-        headers: { "content-type": "application/json; charset=utf-8" },
-      },
-    );
+    if (tasks.length) {
+      try { await updateNotificationStates(savedSurvey.responseId, notificationResults); }
+      catch (error) {
+        // 問卷已提交，通知明細更新失敗不能讓顧客誤以為未提交。
+        // 既有 pending 紀錄可在 Neon 查詢，後續可靠性版本再處理補發。
+        console.error("Survey saved; notification status update failed");
+      }
+    }
+    return savedResponse(savedSurvey, notificationResults);
   } catch (err) {
-    console.error("Submit function error:", err);
-    return new Response(JSON.stringify({ error: String(err) }), {
-      status: 500,
-      headers: { "content-type": "application/json; charset=utf-8" },
-    });
+    // 無論發生什麼通知錯誤，已確認儲存的問卷仍是成功。
+    if (savedSurvey) {
+      console.error("Survey saved; notification processing interrupted");
+      return savedResponse(savedSurvey);
+    }
+    if (err instanceof SurveyError) {
+      return json({ok: false, code: err.code, message: err.message}, err.status);
+    }
+    // 不把連線字串、SQL、顧客欄位或外部服務原始錯誤傳給瀏覽器或日誌。
+    console.error("Survey persistence could not be confirmed");
+    return json({ok: false, code: "storage_unavailable", message: "目前無法確認問卷儲存，請稍後再試。"}, 503);
   }
 };
+
 
 
 const DEFAULT_NOTIFICATION_SETTINGS = {
@@ -443,7 +434,7 @@ function getTaiwanCurrentMinutes() {
     timeZone: "Asia/Taipei",
     hour: "2-digit",
     minute: "2-digit",
-    hour12: false,
+    hourCycle: "h23",
   }).formatToParts(new Date());
 
   const hour = Number(parts.find((part) => part.type === "hour")?.value || 0);
@@ -460,6 +451,7 @@ function timeToMinutes(value) {
 async function sendBrevoEmail({ apiKey, fromEmail, toEmail, siteName, subject, htmlContent }) {
   const res = await fetch("https://api.brevo.com/v3/smtp/email", {
     method: "POST",
+    signal: AbortSignal.timeout(6000),
     headers: {
       "api-key": apiKey,
       accept: "application/json",
@@ -474,14 +466,16 @@ async function sendBrevoEmail({ apiKey, fromEmail, toEmail, siteName, subject, h
   });
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(`Brevo API error ${res.status}: ${errText}`);
+    const error = new Error("Brevo rejected request");
+    error.deliveryStatus = res.status >= 500 ? "unknown" : "failed";
+    throw error;
   }
 }
 
 async function sendLinePush({ channelAccessToken, userId, text }) {
   const res = await fetch("https://api.line.me/v2/bot/message/push", {
     method: "POST",
+    signal: AbortSignal.timeout(6000),
     headers: {
       Authorization: `Bearer ${channelAccessToken}`,
       "content-type": "application/json",
@@ -498,12 +492,13 @@ async function sendLinePush({ channelAccessToken, userId, text }) {
   });
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(`LINE push error ${res.status}: ${errText}`);
+    const error = new Error("LINE rejected request");
+    error.deliveryStatus = res.status >= 500 ? "unknown" : "failed";
+    throw error;
   }
 }
 
-function buildLineMessage({ siteName, customerName, submittedAtDisplay, followUpInfo, npsLabel, data, mergedData }) {
+function buildLineMessage({ siteName, customerName, submittedAtDisplay, responseId, followUpInfo, q4Info, data, mergedData }) {
   const title = followUpInfo.needsFollowUp ? "⚠️ 新問卷回覆｜需要關注" : "✅ 新問卷回覆";
   const serviceType = valueToText(mergedData.service_type) || "未填";
   const source = valueToText(mergedData.source) || "未填";
@@ -511,7 +506,6 @@ function buildLineMessage({ siteName, customerName, submittedAtDisplay, followUp
   const q2 = valueToText(data.q2) || "未填";
   const q2Extra = valueToText(data.q2_extra) || "未填";
   const q3 = valueToText(data.q3) || "未填";
-  const q4 = valueToText(data.q4) || "未填";
   const q5 = valueToText(data.q5) || "未填";
   const q6 = valueToText(data.q6) || "未填";
   const reasons = followUpInfo.reasons.length
@@ -524,13 +518,14 @@ function buildLineMessage({ siteName, customerName, submittedAtDisplay, followUp
 清洗項目：${serviceType}
 認識管道：${source}
 送出時間：${submittedAtDisplay}
+問卷編號：${responseId}
 
 整體滿意度：${q1}
 專業程度：${q2}
 服務人員補充說明：
 ${q2Extra}
 服務表現：${q3} / 5
-推薦意願：${q4} / 10（${npsLabel}）
+推薦意願：${q4Info.display}（${q4Info.label}）
 再次委託：${q5}
 
 建議 / 鼓勵：
@@ -548,24 +543,6 @@ function trimLineText(text) {
   const safeText = String(text || "").trim();
   return safeText.length > maxLength ? `${safeText.slice(0, maxLength)}\n...（內容過長已截斷，完整內容請查看 Email 或後台紀錄）` : safeText;
 }
-
-function accumulateEntries(entries) {
-  const result = {};
-  for (const [key, value] of entries) {
-    if (Object.prototype.hasOwnProperty.call(result, key)) {
-      const existing = result[key];
-      if (Array.isArray(existing)) {
-        existing.push(value);
-      } else {
-        result[key] = [existing, value];
-      }
-    } else {
-      result[key] = value;
-    }
-  }
-  return result;
-}
-
 
 function mergeOtherIntoBase(baseValue, otherValue, otherLabel = "其他") {
   const otherText = String(otherValue ?? "").trim();
@@ -589,12 +566,11 @@ function mergeOtherIntoBase(baseValue, otherValue, otherLabel = "其他") {
 }
 
 
-function buildFollowUpInfo(data) {
+function buildFollowUpInfo(data, q4Info) {
   const reasons = [];
   const q1 = String(data.q1 || "").trim();
   const q2 = String(data.q2 || "").trim();
   const q3 = Number(data.q3 || 0);
-  const q4 = Number(data.q4 || 0);
   const q5 = String(data.q5 || "").trim();
 
   if (["不太滿意", "非常不滿意"].includes(q1)) {
@@ -606,8 +582,8 @@ function buildFollowUpInfo(data) {
   if (q3 > 0 && q3 <= 3) {
     reasons.push(`Q3 服務人員表現為 ${q3} / 5`);
   }
-  if (q4 > 0 && q4 <= 6) {
-    reasons.push(`Q4 推薦意願為 ${q4} / 10（NPS 批評者）`);
+  if (q4Info.needsFollowUp) {
+    reasons.push(`Q4 推薦意願為 ${q4Info.display}（${q4Info.label}）`);
   }
   if (["可能不會", "不會"].includes(q5)) {
     reasons.push(`Q5 再次委託意願偏低：${q5}`);
@@ -619,12 +595,30 @@ function buildFollowUpInfo(data) {
   };
 }
 
-function getNpsLabel(value) {
-  const score = Number(value || 0);
-  if (!score) return "未分類";
-  if (score >= 9) return "推薦者";
-  if (score >= 7) return "中立者";
-  return "批評者";
+function getRecommendationInfo(data) {
+  const rawScale = data.q4_scale;
+  const scale = rawScale === undefined ? 10 : (rawScale === "5" || rawScale === 5) ? 5 : (rawScale === "10" || rawScale === 10) ? 10 : null;
+  if (!scale) return { valid: false };
+  const value = data.q4;
+  if (value === undefined || value === null || value === "") {
+    return { valid: true, scale, display: "未填", label: "未分類", needsFollowUp: false };
+  }
+  if (typeof value !== "string" && typeof value !== "number") return { valid: false };
+  if (!/^(?:[1-9]|10)$/.test(String(value))) return { valid: false };
+  const score = Number(value);
+  if (!Number.isInteger(score) || score < 1 || score > scale) return { valid: false };
+
+  // 五分制為一般推薦意願評分，不稱為 NPS。沿用原先六成以下需關懷的門檻。
+  const label = scale === 5
+    ? ["", "非常不願意", "不願意", "普通", "願意", "非常願意"][score]
+    : score >= 9 ? "推薦者" : score >= 7 ? "中立者" : "批評者";
+  return {
+    valid: true,
+    scale,
+    display: `${score} / ${scale}`,
+    label,
+    needsFollowUp: score <= (scale === 5 ? 3 : 6),
+  };
 }
 
 function escapeHtml(s) {
