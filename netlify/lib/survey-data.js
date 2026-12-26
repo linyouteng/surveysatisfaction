@@ -36,8 +36,23 @@ async function parseRequest(req) {
   // Bound the actual body before parsing, not only the Content-Length header.
   const maxBytes = 65536;
   if (Number(req.headers.get("content-length")) > maxBytes) throw invalid("問卷內容過長。");
-  const bytes = await req.arrayBuffer();
-  if (bytes.byteLength > maxBytes) throw invalid("問卷內容過長。");
+  const reader = req.body?.getReader();
+  const parts = [];
+  let size = 0;
+  if (reader) {
+    try {
+      while (true) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) { await reader.cancel(); throw invalid("問卷內容過長。"); }
+        parts.push(value);
+      }
+    } finally { reader.releaseLock(); }
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const part of parts) { bytes.set(part, offset); offset += part.byteLength; }
   const contentType = req.headers.get("content-type") || "";
   const type = contentType.toLowerCase();
   try {
@@ -68,6 +83,14 @@ export async function readSurvey(req) {
   const raw = await parseRequest(req);
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalid("問卷格式錯誤。");
   if (raw["bot-field"] !== undefined && raw["bot-field"] !== "") throw invalid("無法接受此問卷。");
+  const allowedFields = new Set([...Object.keys(textFields), ...Object.keys(choices),
+    "service_type", "q3", "q4", "q4_scale", "submission_id", "bot-field",
+    "submittedAt", "form-name", "g-recaptcha-response"]);
+  for (const [key, value] of Object.entries(raw)) {
+    if (!allowedFields.has(key)) throw invalid("問卷包含不支援的欄位。");
+    if (key !== "service_type" && value !== null && !["string", "number"].includes(typeof value))
+      throw invalid("問卷欄位格式錯誤。");
+  }
   const suppliedId = raw.submission_id;
   if (suppliedId !== undefined && (typeof suppliedId !== "string" ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(suppliedId))) {
@@ -106,7 +129,7 @@ export async function readSurvey(req) {
   return { id, data, hash };
 }
 
-function sqlForAttempt() {
+export function sqlForAttempt() {
   const url = process.env.NEON_DATABASE_URL;
   if (!url) throw new SurveyError("storage_unavailable", 503, "問卷儲存服務尚未設定。");
   return neon(url, { fetchOptions: { signal: AbortSignal.timeout(5000) } });
@@ -118,7 +141,7 @@ function retryable(error) {
   if (/^(28|42|22|23)/.test(code)) return false;
   return !code || /^(08|40|53|57|58|ECONN|ETIMEDOUT|EAI_AGAIN|UND_ERR)/.test(code);
 }
-async function withRetry(work) {
+export async function withRetry(work) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try { return await work(sqlForAttempt()); }
     catch (error) {
@@ -149,8 +172,8 @@ export async function saveSurvey({ id, data, hash }, q4Info, followUpInfo, initi
       ) ON CONFLICT (id) DO NOTHING
       RETURNING id, submitted_at, needs_follow_up
     ), notification_rows AS (
-      INSERT INTO survey_app.survey_notifications (response_id, channel, status)
-      SELECT saved.id, channels.channel, channels.status FROM saved
+      INSERT INTO survey_app.survey_notifications (response_id, channel, status, attempt_count)
+      SELECT saved.id, channels.channel, channels.status, 0 FROM saved
       CROSS JOIN (VALUES ('brevo', ${initial.brevo}::text), ('line', ${initial.line}::text))
         AS channels(channel, status)
       RETURNING response_id

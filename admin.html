@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#143c35">
+  <title>自然大叔｜顧客回饋管理</title>
+  <link rel="stylesheet" href="assets/admin.css">
+  <script src="assets/admin.js" defer></script>
+</head>
+<body>
+  <main id="loginView" class="login-screen">
+    <section class="signin-brand">
+      <div class="brand-mark">自</div>
+      <div class="brand-name">自然大叔 <small>清洗服務</small></div>
+      <div class="brand-hero">
+        <h1>顧客回饋<br>管理後台</h1>
+        <p>歷史問卷・追蹤紀錄・通知管理</p>
+      </div>
+      <div class="signin-footer">自然大叔　顧客回饋管理系統</div>
+    </section>
+    <section class="signin-panel">
+      <form id="loginForm" class="signin-form" novalidate>
+        <div class="signin-mobile-brand"><span class="brand-mark">自</span> 自然大叔</div>
+        <h2>管理者登入</h2>
+        <p class="muted">輸入您在 Netlify 設定的管理 Token。</p>
+        <label for="loginToken">管理 Token</label>
+        <div class="password-wrap"><input id="loginToken" type="password" autocomplete="current-password" spellcheck="false" placeholder="輸入管理 Token" required maxlength="500"><button type="button" class="text-btn" id="toggleToken" aria-label="顯示 Token">顯示</button></div>
+        <button class="btn primary login-submit" id="loginBtn" type="submit">登入管理後台 <span aria-hidden="true">→</span></button>
+        <p class="message" id="loginMessage" role="status"></p>
+        <a class="quiet-link" href="index.html">← 返回顧客問卷</a>
+      </form>
+    </section>
+  </main>
+
+  <div id="adminView" class="workspace" hidden>
+    <aside class="sidebar">
+      <div class="sidebar-brand"><span class="brand-mark">自</span><div><strong>自然大叔</strong><small>顧客回饋管理</small></div></div>
+      <nav aria-label="管理功能" class="navigation">
+        <button type="button" data-tab="surveys" class="nav-btn active"><span class="nav-icon" aria-hidden="true">▤</span>歷史問卷</button>
+        <button type="button" data-tab="notifications" class="nav-btn"><span class="nav-icon" aria-hidden="true">◉</span>通知紀錄</button>
+        <button type="button" data-tab="settings" class="nav-btn"><span class="nav-icon" aria-hidden="true">⚙</span>通知設定</button>
+      </nav>
+      <div class="sidebar-bottom">
+        <a class="nav-link" href="index.html">開啟顧客問卷 ↗</a>
+        <button type="button" class="nav-btn logout" id="logoutBtn"><span aria-hidden="true">↪</span>安全登出</button>
+        <small>Data Rev4</small>
+      </div>
+    </aside>
+    <main class="content">
+      <header class="topbar">
+        <div><div class="eyebrow" id="pageEyebrow">顧客回饋管理</div><h1 id="pageTitle">歷史問卷</h1></div>
+        <div class="topbar-actions"><span class="private-tag"><span></span> 管理者模式</span><button class="btn ghost mobile-logout" type="button" id="mobileLogout">登出</button></div>
+      </header>
+
+      <section id="surveysPanel" class="tab-panel">
+        <section class="metrics" aria-label="問卷總覽">
+          <article class="metric"><div class="metric-label">累計回覆</div><strong id="totalMetric">—</strong><small>所有歷史問卷</small></article>
+          <article class="metric"><div class="metric-label">本月回覆</div><strong id="monthMetric">—</strong><small>台灣時間</small></article>
+          <article class="metric"><div class="metric-label">Q3 服務表現</div><strong id="q3Metric">—</strong><small id="q3Note">五分制</small></article>
+          <article class="metric"><div class="metric-label">Q4 推薦意願</div><strong id="q4Metric">—</strong><small id="q4Note">五分制</small></article>
+          <article class="metric metric-attention"><div class="metric-label">待追蹤問卷</div><strong id="openMetric">—</strong><small>待處理＋處理中</small><button class="text-btn" id="attentionMetric" type="button">查看待追蹤 →</button></article>
+        </section>
+        <div class="summary-line"><span id="satisfactionSummary">Q1 滿意比例 —</span><span id="legacySummary">舊版 Q4 十分制 —</span><button class="text-btn" id="refreshOverview" type="button">更新總覽</button></div>
+
+        <section class="card search-card">
+          <div class="card-header"><div><h2>問卷搜尋</h2><p>依姓名、服務、日期與處理狀態查詢。</p></div><button type="button" class="btn secondary" id="resetFilters">清除篩選</button></div>
+          <form id="filterForm" class="filter-form" novalidate>
+            <div class="field search-field"><label for="filterSearch">顧客姓名或問卷編號</label><input id="filterSearch" name="search" type="search" placeholder="輸入姓名或編號" maxlength="100"></div>
+            <div class="field"><label id="serviceLabel">清洗項目</label><div class="select" data-select="service" data-label="serviceLabel"></div></div>
+            <div class="field"><label id="stateLabel">追蹤狀態</label><div class="select" data-select="state" data-label="stateLabel"></div></div>
+            <div class="field"><label id="q1Label">Q1 滿意程度</label><div class="select" data-select="q1" data-label="q1Label"></div></div>
+            <div class="field"><label id="q3Label">Q3 評分</label><div class="select" data-select="q3" data-label="q3Label"></div></div>
+            <div class="field"><label id="q4Label">Q4 評分</label><div class="select" data-select="q4" data-label="q4Label"></div></div>
+            <div class="field"><label for="filterFrom">開始日期</label><input id="filterFrom" name="from" placeholder="YYYY-MM-DD" maxlength="10" inputmode="numeric" autocomplete="off"></div>
+            <div class="field"><label for="filterTo">結束日期</label><input id="filterTo" name="to" placeholder="YYYY-MM-DD" maxlength="10" inputmode="numeric" autocomplete="off"></div>
+            <div class="filter-actions"><button class="btn primary" id="searchBtn" type="submit">查詢問卷</button></div>
+          </form>
+        </section>
+
+        <section class="card table-card">
+          <div class="card-header list-head"><div><h2>問卷紀錄 <span class="count-badge" id="recordCount">—</span></h2><p id="listCaption">依問卷送出時間排序（最新在前）</p></div>
+            <div class="button-group"><button class="btn secondary" id="refreshList" type="button">重新整理</button><button class="btn secondary export-btn" id="exportBtn" type="button" disabled>↓ 匯出 CSV</button></div>
+          </div>
+          <p class="message list-message" id="listMessage" role="status"></p>
+          <div class="table-scroll"><table class="survey-table"><thead><tr><th>送出時間／顧客</th><th>清洗項目</th><th>Q1 滿意度</th><th>Q3 表現</th><th>Q4 推薦</th><th>追蹤狀態</th><th><span class="sr-only">操作</span></th></tr></thead><tbody id="surveyRows"></tbody></table></div>
+          <div id="emptyState" class="empty" hidden><strong>沒有符合條件的問卷</strong><p>試著調整搜尋條件或清除篩選。</p></div>
+          <footer class="pagination"><span id="pageSummary">—</span><div class="button-group"><button class="btn ghost" id="prevPage" type="button" disabled>‹ 上一頁</button><span class="page-index" id="pageIndex">1</span><button class="btn ghost" id="nextPage" type="button" disabled>下一頁 ›</button></div></footer>
+        </section>
+      </section>
+
+      <section id="notificationsPanel" class="tab-panel" hidden>
+        <section class="card"><div class="card-header"><div><h2>通知紀錄與補發</h2><p>目前最多顯示最近 60 筆符合條件的通知；按下查詢才讀取 Neon。</p></div><div class="button-group"><button type="button" class="btn secondary" id="notifyAttention">查詢待處理</button><button type="button" class="btn primary" id="notifyAll">查詢最近紀錄</button></div></div>
+          <div class="notice-bar">已接受或送達不明的通知不得直接補發。補發依目前通知開關及 LINE 靜音時段執行。</div>
+          <p class="message list-message" id="notifyMessage" role="status"></p><div class="notice-list" id="notifyRows"></div>
+        </section>
+      </section>
+
+      <section id="settingsPanel" class="tab-panel" hidden>
+        <section class="card"><div class="card-header"><div><h2>通知服務設定</h2><p>控制新問卷 Email、LINE 通知與夜間靜音。</p></div><button type="button" class="btn secondary" id="reloadSettings">重新讀取</button></div>
+          <form id="settingsForm" class="settings-form">
+            <div class="settings-group"><h3>Email 通知</h3>
+              <label class="switch-row"><span><strong>Brevo Email 總開關</strong><small>允許 Email 通知服務</small></span><input type="checkbox" id="brevoEmailEnabled" role="switch"><span class="switch-ui"></span></label>
+              <label class="switch-row"><span><strong>新問卷 Email</strong><small>收到新問卷時寄送 Email</small></span><input type="checkbox" id="newSurveyEmailEnabled" role="switch"><span class="switch-ui"></span></label>
+            </div>
+            <div class="settings-group"><h3>LINE 通知</h3>
+              <label class="switch-row"><span><strong>LINE 推播總開關</strong><small>允許 LINE 通知服務</small></span><input type="checkbox" id="linePushEnabled" role="switch"><span class="switch-ui"></span></label>
+              <label class="switch-row"><span><strong>新問卷 LINE 通知</strong><small>收到新問卷時發送推播</small></span><input type="checkbox" id="newSurveyLineEnabled" role="switch"><span class="switch-ui"></span></label>
+              <label class="switch-row"><span><strong>夜間靜音</strong><small>靜音時段不自動發送 LINE</small></span><input type="checkbox" id="lineQuietHoursEnabled" role="switch"><span class="switch-ui"></span></label>
+              <div class="time-fields"><div class="field"><label for="lineQuietStart">靜音開始（HH:MM）</label><input id="lineQuietStart" maxlength="5" placeholder="22:00" inputmode="numeric" autocomplete="off"></div><div class="field"><label for="lineQuietEnd">靜音結束（HH:MM）</label><input id="lineQuietEnd" maxlength="5" placeholder="07:00" inputmode="numeric" autocomplete="off"></div></div>
+              <p id="quietSummary" class="muted"></p>
+            </div>
+            <div class="settings-actions"><p class="message" id="settingsMessage" role="status"></p><button class="btn primary" id="saveSettings" type="submit" disabled>儲存通知設定</button></div>
+          </form>
+        </section>
+      </section>
+      <footer class="footer">自然大叔清洗服務 · 顧客滿意度管理</footer>
+    </main>
+  </div>
+
+  <dialog id="detailDialog" class="dialog detail-dialog" aria-labelledby="detailTitle">
+    <div class="dialog-header"><div><h2 id="detailTitle">問卷詳細紀錄</h2><p id="detailSubtitle" class="muted"></p></div><button class="icon-button" id="closeDetail" type="button" aria-label="關閉">×</button></div>
+    <div id="detailBody" class="dialog-body"><p id="detailLoading" class="muted">正在讀取…</p></div>
+    <div class="dialog-footer"><p class="message" id="detailMessage" role="status"></p><div class="button-group"><button type="button" class="btn secondary" id="reloadDetail" hidden>重新讀取</button><button type="button" class="btn primary" id="saveFollowup" disabled>儲存追蹤紀錄</button></div></div>
+  </dialog>
+
+  <dialog id="confirmDialog" class="dialog confirm-dialog" aria-labelledby="confirmTitle">
+    <div class="dialog-header"><div><h2 id="confirmTitle">確認操作</h2></div><button class="icon-button" id="cancelConfirmX" aria-label="取消" type="button">×</button></div>
+    <div class="dialog-body"><p id="confirmText"></p></div>
+    <div class="dialog-footer"><p></p><div class="button-group"><button type="button" class="btn secondary" id="cancelConfirm">取消</button><button type="button" class="btn primary" id="acceptConfirm">確認</button></div></div>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

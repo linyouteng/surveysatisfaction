@@ -11,16 +11,6 @@
   node_bundler = "esbuild"
   directory = "netlify/functions"
 
-[[redirects]]
-  from = "/api/submit"
-  to = "/.netlify/functions/submit"
-  status = 200
-
-[[redirects]]
-  from = "/api/settings"
-  to = "/.netlify/functions/settings"
-  status = 200
-
 # 搜尋引擎隱私：問卷僅提供已服務顧客使用，不建立 Google 索引。
 [[headers]]
   for = "/*"
@@ -38,3 +28,11 @@
   for = "/.netlify/functions/*"
   [headers.values]
     X-Robots-Tag = "noindex, nofollow, noarchive"
+
+[[headers]]
+  for = "/admin.html"
+  [headers.values]
+    Cache-Control = "no-store"
+    Referrer-Policy = "no-referrer"
+    X-Frame-Options = "DENY"
+    Content-Security-Policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"

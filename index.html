@@ -1364,10 +1364,35 @@
       var submitting = false;
       var pendingSubmissionIds = new Map();
       // 不保存答案到 localStorage；同一次頁面上的相同內容重送會使用同一識別碼。
-      function submissionIdFor(formData) {
+      async function submissionIdFor(formData) {
         var fingerprint = JSON.stringify(Array.from(formData.entries()));
-        if (pendingSubmissionIds.has(fingerprint)) return pendingSubmissionIds.get(fingerprint);
+        if (pendingSubmissionIds.has(fingerprint)) {
+          var cached = pendingSubmissionIds.get(fingerprint);
+          if (cached.expires > Date.now()) return cached;
+          pendingSubmissionIds.delete(fingerprint);
+        }
+        var hash = null, key = null;
+        if (window.crypto?.subtle) {
+          var digest = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(fingerprint));
+          hash = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,"0")).join("");
+          key = "naturaluncle_pending_" + hash;
+        }
+        async function reserve() {
         var id;
+        if (key) try {
+          for (var i = localStorage.length - 1; i >= 0; i--) {
+            var k = localStorage.key(i);
+            if (!k?.startsWith("naturaluncle_pending_")) continue;
+            try { if (JSON.parse(localStorage.getItem(k)).expires <= Date.now()) localStorage.removeItem(k); }
+            catch { localStorage.removeItem(k); }
+          }
+          var existing = JSON.parse(localStorage.getItem(key) || "null");
+          if (existing && existing.expires > Date.now() && /^[0-9a-f-]{36}$/i.test(existing.id)) {
+            var reused = {id: existing.id, key, expires: existing.expires};
+            pendingSubmissionIds.set(fingerprint, reused);
+            return reused;
+          }
+        } catch {}
         if (window.crypto && typeof window.crypto.randomUUID === "function") {
           id = window.crypto.randomUUID();
         } else if (window.crypto && typeof window.crypto.getRandomValues === "function") {
@@ -1379,13 +1404,20 @@
         } else {
           throw new Error("此瀏覽器不支援安全送出，請更新瀏覽器後重試。");
         }
-        pendingSubmissionIds.set(fingerprint, id);
-        return id;
+        var record = {id, key, expires: Date.now()+600000};
+        if (key) try { localStorage.setItem(key, JSON.stringify({id, expires: record.expires})); } catch {}
+        pendingSubmissionIds.set(fingerprint, record);
+        return record;
+        }
+        if (key && navigator.locks?.request) {
+          try { return await navigator.locks.request(key, reserve); } catch {}
+        }
+        return reserve();
       }
       async function postSurvey(formData) {
         var res, data;
         var controller = new AbortController();
-        var deadline = setTimeout(function () { controller.abort(); }, 35000);
+        var deadline = setTimeout(function () { controller.abort(); }, 55000);
         try {
           // 後端已包含連線重試；瀏覽器若遇到中斷，保留相同識別碼供手動再送。
           res = await fetch(form.action || "/api/submit", { method: "POST", body: formData, signal: controller.signal });
@@ -1399,6 +1431,7 @@
           if (res.status === 400 && data && data.code === "invalid_form") {
             throw new Error(data.message || "請確認問卷內容後重新送出。");
           }
+          if (res.status === 429) throw new Error("送出次數較頻繁，請等候約一分鐘後再試。");
           if (res.status === 409) throw new Error("送出識別碼發生衝突，請重新整理問卷再填寫。");
           throw new Error("目前無法確認問卷儲存，請稍後在此頁重新送出。");
         }
@@ -1619,6 +1652,13 @@
           return;
         }
 
+        var formData = new FormData(form);
+        var meaningful = Array.from(formData.entries()).some(([key,value]) =>
+          !["bot-field","q4_scale","form-name","submittedAt","g-recaptcha-response"].includes(key) && typeof value === "string" && value.trim());
+        if (!meaningful) {
+          SurveyUI.feedback("尚未填寫問卷", "請至少填寫一個欄位，再送出您的回饋。", "error", submitButton);
+          return;
+        }
         trackSurveyEvent("survey_submit_attempt");
         // 清除同一分頁可能殘留的舊成功旗標，避免失敗重試被誤算成成功。
         try {
@@ -1629,11 +1669,16 @@
         if (submitButton) submitButton.disabled = true;
         var loading = SurveyUI.busy("正在送出您的回饋", "請稍候，處理完成後將自動前往感謝頁。");
 
-        var formData = new FormData(form);
-        Promise.resolve().then(function () {
-          formData.append("submission_id", submissionIdFor(formData));
+        var reserved;
+        Promise.resolve().then(async function () {
+          reserved = await submissionIdFor(formData);
+          formData.append("submission_id", reserved.id);
           return postSurvey(formData);
         }).then(function (data) {
+            if (reserved?.key) try {
+              var stored = JSON.parse(localStorage.getItem(reserved.key) || "null");
+              if (stored?.id === reserved.id) localStorage.removeItem(reserved.key);
+            } catch {}
             pendingSubmissionIds.clear();
             // 由 API 明確回傳成功後才設定一次性旗標；thankyou 頁會消耗旗標並記錄成功事件。
             try {
