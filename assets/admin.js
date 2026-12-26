@@ -1,4 +1,4 @@
-/* Data Rev4 — private, on-demand admin. No third-party browser scripts/storage/polling. */
+/* Data Rev5 — private, on-demand admin. No third-party browser scripts/storage/polling. */
 (() => {
 "use strict";
 const $=id=>document.getElementById(id);
@@ -15,7 +15,8 @@ const selection={}, dropdowns={};
 let settingsBaseline=null;
 let token="", epoch=0, controllers=new Set(), idleTimer, toastTimer, activeTab="surveys", currentPage=1, total=0, loadedList=false, appliedFilters={}, listBusy=false, listGen=0, overviewBusy=false, notifyBusy=false, notifyFilter=false, settingsBusy=false, settingsLoaded=false, retryBusy=false, exportBusy=false, detail=null, detailState="", detailBusy=false, detailGen=0, confirmResolve=null, loginBusy=false;
 const settingKeys=["brevoEmailEnabled","linePushEnabled","newSurveyEmailEnabled","newSurveyLineEnabled","lineQuietHoursEnabled","lineQuietStart","lineQuietEnd"];
-const allowedTabs=["surveys","notifications","settings"];
+const allowedTabs=["surveys","analytics","trash","notifications","settings"];
+let listMode="surveys",pageRows=[],selectedRows=new Map(),lifecycleBusy=false,analysisBusy=false,analysisMonths=6,confirmWord="",overviewGen=0;
 const fmtDate=new Intl.DateTimeFormat("zh-TW",{timeZone:"Asia/Taipei",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
 const fmtNum=new Intl.NumberFormat("zh-TW");
 const stale=()=>Object.assign(new Error("登入狀態已變更"),{stale:true});
@@ -75,9 +76,9 @@ function logout(reason="已安全登出。"){
  epoch++;token="";clearTimeout(idleTimer);clearTimeout(toastTimer);controllers.forEach(c=>c.abort());controllers.clear();
  if(confirmResolve)finishConfirm(false);
  if($("detailDialog").open)$("detailDialog").close();
- detail=null;detailGen++;detailBusy=false;listGen++;listBusy=false;overviewBusy=false;notifyBusy=false;settingsBusy=false;retryBusy=false;exportBusy=false;settingsLoaded=false;settingsBaseline=null;loginBusy=false;
- $("detailBody").replaceChildren();$("detailSubtitle").textContent="";$("detailTitle").textContent="問卷詳細紀錄";message("detailMessage");$("saveFollowup").disabled=true;
- $("surveyRows").replaceChildren();$("notifyRows").replaceChildren();$("toast").hidden=true;$("emptyState").hidden=true;
+ detail=null;detailGen++;detailBusy=false;listGen++;listBusy=false;overviewGen++;overviewBusy=false;lifecycleBusy=false;analysisBusy=false;pageRows=[];selectedRows.clear();listMode="surveys";notifyBusy=false;settingsBusy=false;retryBusy=false;exportBusy=false;settingsLoaded=false;settingsBaseline=null;loginBusy=false;
+ $("detailBody").replaceChildren();$("detailSubtitle").textContent="";$("detailTitle").textContent="問卷詳細紀錄";message("detailMessage");$("saveFollowup").disabled=true;$("detailLifecycle").hidden=$("detailPurge").hidden=true;
+ $("surveyRows").replaceChildren();$("notifyRows").replaceChildren();clearAnalysis();$("toast").hidden=true;$("toast").textContent="";$("emptyState").hidden=true;
  clearFilters();appliedFilters={};currentPage=1;total=0;loadedList=false;
  ["totalMetric","monthMetric","q3Metric","q4Metric","openMetric","recordCount","pageSummary"].forEach(id=>$(id).textContent="—");
  $("q3Note").textContent="五分制";$("q4Note").textContent="五分制";$("satisfactionSummary").textContent="Q1 滿意比例 —";$("legacySummary").textContent="舊版 Q4 十分制 —";
@@ -85,7 +86,7 @@ function logout(reason="已安全登出。"){
  ["listMessage","notifyMessage","settingsMessage"].forEach(id=>message(id));
  $("adminView").hidden=true;$("loginView").hidden=false;$("loginToken").value="";$("loginToken").type="password";$("toggleToken").textContent="顯示";$("toggleToken").setAttribute("aria-label","顯示 Token");
  $("loginBtn").disabled=false;$("loginBtn").textContent="登入管理後台 →";message("loginMessage",reason);cleanStorage();
- $("refreshOverview").disabled=false;$("notifyAttention").disabled=$("notifyAll").disabled=false;listControls();settingsControls();
+ $("refreshOverview").disabled=false;$("refreshAnalytics").disabled=false;document.querySelectorAll("[data-months]").forEach(b=>b.disabled=false);$("notifyAttention").disabled=$("notifyAll").disabled=false;listControls();settingsControls();
 }
 $("logoutBtn").onclick=$("mobileLogout").onclick=()=>logout();
 window.addEventListener("pagehide",()=>{if(token)logout("");});
@@ -107,16 +108,21 @@ $("loginForm").onsubmit=async e=>{
  finally{if(generation===epoch){loginBusy=false;$("loginBtn").disabled=false;$("loginBtn").textContent="登入管理後台 →";}}
 };
 async function switchTab(tab){
- if(!token||!allowedTabs.includes(tab))return;
+ if(!token||!allowedTabs.includes(tab)||lifecycleBusy)return;
  if(activeTab==="settings"&&tab!=="settings"&&settingsDirty()&&!settingsBusy){const g=epoch;if(!await confirmAction("通知設定尚未儲存","切換頁面會放棄目前未儲存的通知設定。","放棄變更")||g!==epoch)return;settingsBaseline=null;}
  if(activeTab==="settings"&&tab==="settings"&&settingsDirty())return;
  closeMenus();activeTab=tab;
  document.querySelectorAll("[data-tab]").forEach(b=>{b.classList.toggle("active",b.dataset.tab===tab);if(b.dataset.tab===tab)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");});
- for(const t of allowedTabs)$(t+"Panel").hidden=t!==tab;
- $("pageTitle").textContent={surveys:"歷史問卷",notifications:"通知紀錄",settings:"通知設定"}[tab];
+ const isList=tab==="surveys"||tab==="trash";
+ $("surveysPanel").hidden=!isList;
+ for(const t of ["analytics","notifications","settings"])$(t+"Panel").hidden=t!==tab;
+ $("pageTitle").textContent={surveys:"歷史問卷",analytics:"數據統計與分析",trash:"資源回收桶",notifications:"通知紀錄",settings:"通知設定"}[tab];
+ if(isList&&tab!==listMode)resetListMode(tab);
+ if(isList)updateListMode();
  // Only hash navigation, never put search terms or secrets in URL.
  history.replaceState(null,"","#"+tab);
- if(tab==="surveys"&&!loadedList&&!listBusy)await loadList({},1);
+ if(isList&&!loadedList&&!listBusy)await loadList({},1);
+ if(tab==="analytics"&&!analysisBusy)await loadAnalytics(analysisMonths);
  if(tab==="notifications"&&!notifyBusy)await loadNotifications(notifyFilter);
  if(tab==="settings"&&!settingsBusy)await loadSettings();
 }
@@ -131,42 +137,81 @@ function renderOverview(o){
  $("satisfactionSummary").textContent="Q1 滿意比例："+(Number(o.count_q1)>0?((Number(o.positive_q1)/Number(o.count_q1))*100).toFixed(1)+"%（"+o.count_q1+" 份有填答）":"—");
  $("legacySummary").textContent="舊版 Q4 十分制："+(o.avg_q4_10==null?"—":Number(o.avg_q4_10).toFixed(2)+"/10（"+o.count_q4_10+" 筆）");
 }
-async function loadOverview(){
- if(overviewBusy||!token)return;const g=epoch;overviewBusy=true;$("refreshOverview").disabled=true;
- try{const data=await request("/api/settings?view=overview");renderOverview(data.overview);}
- catch(e){if(!e.stale)notify(e.message,"error");}
- finally{if(g===epoch){overviewBusy=false;$("refreshOverview").disabled=false;}}
+async function loadOverview(force=false){
+ if((overviewBusy&&force!==true)||!token)return;const g=epoch,n=++overviewGen;overviewBusy=true;$("refreshOverview").disabled=true;
+ try{const data=await request("/api/settings?view=overview");if(g===epoch&&n===overviewGen)renderOverview(data.overview);}
+ catch(e){if(!e.stale&&g===epoch&&n===overviewGen)notify(e.message,"error");}
+ finally{if(g===epoch&&n===overviewGen){overviewBusy=false;$("refreshOverview").disabled=false;}}
 }
-$("refreshOverview").onclick=loadOverview;
+$("refreshOverview").onclick=()=>loadOverview();
 function filtersFromForm(){return {search:$("filterSearch").value.trim(),service:selection.service,q1:selection.q1,q3:selection.q3,q4:selection.q4,state:selection.state,from:$("filterFrom").value,to:$("filterTo").value};}
-function listControls(){const pages=Math.max(1,Math.ceil(total/20));$("prevPage").disabled=listBusy||!loadedList||currentPage<=1;$("nextPage").disabled=listBusy||!loadedList||currentPage>=pages;$("searchBtn").disabled=listBusy;$("refreshList").disabled=listBusy;$("resetFilters").disabled=listBusy;$("attentionMetric").disabled=listBusy;$("exportBtn").disabled=listBusy||exportBusy||!loadedList||total===0;$("pageIndex").textContent=String(currentPage);}
+function updateListMode(){
+ const trash=listMode==="trash";
+ $("overviewMetrics").hidden=$("overviewSummary").hidden=trash;$("trashNotice").hidden=!trash;
+ $("listTitle").textContent=trash?"已移除問卷":"問卷紀錄";
+ $("listDateHeader").textContent=trash?"刪除時間／顧客":"送出時間／顧客";
+ $("emptyTitle").textContent=trash?"回收桶沒有符合條件的問卷":"沒有符合條件的問卷";
+ $("exportBtn").hidden=trash;$("batchTrash").hidden=trash;$("batchRestore").hidden=$("batchPurge").hidden=!trash;
+ listControls();
+}
+function resetListMode(mode){
+ listGen++;listBusy=false;listMode=mode;pageRows=[];selectedRows.clear();appliedFilters={};currentPage=1;total=0;loadedList=false;
+ clearFilters();$("surveyRows").replaceChildren();$("recordCount").textContent="—";$("pageSummary").textContent="—";
+ $("listCaption").textContent=mode==="trash"?"依移入回收桶時間排序（最新在前）":"依問卷送出時間排序（最新在前）";$("emptyState").hidden=true;message("listMessage");
+}
+function listControls(){
+ const busy=listBusy||lifecycleBusy,pages=Math.max(1,Math.ceil(total/20)),count=selectedRows.size;
+ $("prevPage").disabled=busy||!loadedList||currentPage<=1;$("nextPage").disabled=busy||!loadedList||currentPage>=pages;
+ $("searchBtn").disabled=$("refreshList").disabled=$("resetFilters").disabled=$("attentionMetric").disabled=busy;
+ $("exportBtn").disabled=busy||exportBusy||!loadedList||total===0||listMode==="trash";$("pageIndex").textContent=String(currentPage);
+ $("selectPage").disabled=busy||!loadedList||!pageRows.length;
+ $("selectPage").checked=pageRows.length>0&&count===pageRows.length;$("selectPage").indeterminate=count>0&&count<pageRows.length;
+ $("selectedCount").textContent="已選 "+count+" 筆";
+ $("batchTrash").disabled=busy||count===0;$("batchRestore").disabled=busy||count===0;$("batchPurge").disabled=busy||count===0;
+ $("surveyRows").querySelectorAll("input").forEach(e=>{e.disabled=busy;e.checked=selectedRows.has(e.dataset.id);});
+ $("surveyRows").querySelectorAll("[data-lifecycle]").forEach(e=>e.disabled=busy);
+}
+function toggleRow(row,checked){if(checked)selectedRows.set(row.id,row);else selectedRows.delete(row.id);listControls();}
+$("selectPage").onchange=()=>{selectedRows.clear();if($("selectPage").checked)pageRows.forEach(r=>selectedRows.set(r.id,r));listControls();};
+$("batchTrash").onclick=()=>performLifecycle("trash",[...selectedRows.values()]);
+$("batchRestore").onclick=()=>performLifecycle("restore",[...selectedRows.values()]);
+$("batchPurge").onclick=()=>performLifecycle("purge",[...selectedRows.values()]);
+
 function badge(value,notices=false){return node("span","badge "+(value||""),(notices?notificationLabels:statusLabels)[value]||"未知");}
 function td(tr,label,child){const cell=node("td");cell.dataset.label=label;if(child instanceof Node)cell.append(child);else cell.textContent=txt(child);tr.append(cell);return cell;}
 function score(v,max){const span=node("span","score"+(v!=null&&Number(v)/Number(max)<=.6?" low":""));span.append(document.createTextNode(v==null?"—":String(v)));if(v!=null)span.append(node("small",""," / "+max));return span;}
 function renderRows(rows){
- const container=$("surveyRows");container.replaceChildren();
+ const container=$("surveyRows");container.replaceChildren();pageRows=rows;selectedRows.clear();
  for(const r of rows){
-   const tr=node("tr"),name=node("div");name.append(node("span","row-name",r.customer_name||"未填姓名"),node("span","row-date",dateText(r.submitted_at)));td(tr,"顧客",name);
+   const tr=node("tr"),name=node("div"),check=node("label","check-control"),input=node("input");
+   input.type="checkbox";input.dataset.id=r.id;input.setAttribute("aria-label","選取 "+(r.customer_name||"未填姓名")+" 的問卷");input.onchange=()=>toggleRow(r,input.checked);
+   check.append(input,node("span","check-ui"));const cell=td(tr,"",check);cell.className="check-cell";
+   name.append(node("span","row-name",r.customer_name||"未填姓名"),node("span","row-date",dateText(r.deleted_at||r.submitted_at)));
+   if(r.deleted_at)name.append(node("span","row-date","送出："+dateText(r.submitted_at)));td(tr,"顧客",name);
    const services=node("div","row-service");(r.service_type||[]).forEach(v=>services.append(node("span","service-chip",v)));if(!services.childElementCount)services.textContent="—";td(tr,"清洗項目",services);
    td(tr,"Q1 滿意度",r.q1||"—");td(tr,"Q3 表現",score(r.q3_score,5));td(tr,"Q4 推薦",score(r.q4_score,r.q4_scale));
    const follow=node("div");follow.append(badge(r.followup_status));if(r.needs_follow_up)follow.append(node("span","flag-note","低評分關注"));td(tr,"追蹤狀態",follow);
-   const b=node("button","btn secondary row-btn","詳細 ›");b.type="button";b.setAttribute("aria-label","查看 "+(r.customer_name||"未填姓名")+" 的問卷");b.onclick=()=>openDetail(r.id);td(tr,"操作",b);container.append(tr);
+   const b=node("button","btn secondary row-btn","詳細 ›");b.type="button";b.setAttribute("aria-label","查看 "+(r.customer_name||"未填姓名")+" 的問卷");b.onclick=()=>openDetail(r.id);
+   const actions=node("div","row-actions");actions.append(b);
+   const operation=r.deleted_at?"restore":"trash",action=node("button","btn "+(r.deleted_at?"secondary":"danger-outline")+" row-btn",r.deleted_at?"還原":"刪除");action.type="button";action.dataset.lifecycle=operation;action.onclick=()=>performLifecycle(operation,[r]);actions.append(action);
+   if(r.deleted_at){const purge=node("button","btn danger-outline row-btn","永久刪除");purge.type="button";purge.dataset.lifecycle="purge";purge.onclick=()=>performLifecycle("purge",[r]);actions.append(purge);}
+   td(tr,"操作",actions);container.append(tr);
  }
  $("emptyState").hidden=rows.length!==0;
 }
 async function loadList(filters=appliedFilters,page=currentPage){
  if(listBusy||!token)return;closeMenus();const g=epoch,n=++listGen;listBusy=true;listControls();message("listMessage","正在查詢問卷…");
  try{
-   const data=await request("/api/settings",{action:"list_surveys",filters,page});
+   const data=await request("/api/settings",{action:listMode==="trash"?"list_trash":"list_surveys",filters,page});
    if(g!==epoch||n!==listGen)return;
    total=Number(data.total);currentPage=Number(data.page);appliedFilters={...filters};loadedList=true;
    renderRows(data.rows||[]);
    $("recordCount").textContent=fmtNum.format(total)+" 筆";
    const first=data.rows.length?(currentPage-1)*20+1:0,last=data.rows.length?first+data.rows.length-1:0;
    $("pageSummary").textContent=first+"–"+last+" 筆，共 "+fmtNum.format(total)+" 筆";
-   const filtered=Object.values(appliedFilters).some(Boolean);$("listCaption").textContent=filtered?"目前顯示已套用的篩選結果（最新在前）":"依問卷送出時間排序（最新在前）";
+   const filtered=Object.values(appliedFilters).some(Boolean);$("listCaption").textContent=filtered?"目前顯示已套用的篩選結果（最新在前）":listMode==="trash"?"依移入回收桶時間排序（最新在前）":"依問卷送出時間排序（最新在前）";
    message("listMessage");
- }catch(e){if(!e.stale)message("listMessage",e.message+"（原有查詢結果仍保留）","error");}
+ }catch(e){if(!e.stale&&g===epoch&&n===listGen)message("listMessage",e.message+"（原有查詢結果仍保留）","error");}
  finally{if(g===epoch&&n===listGen){listBusy=false;listControls();}}
 }
 $("filterForm").onsubmit=e=>{e.preventDefault();loadList(filtersFromForm(),1);};
@@ -175,15 +220,17 @@ $("refreshList").onclick=()=>loadList();
 $("prevPage").onclick=()=>loadList(appliedFilters,currentPage-1);
 $("nextPage").onclick=()=>loadList(appliedFilters,currentPage+1);
 $("attentionMetric").onclick=()=>{clearFilters();setSelect("state","attention");loadList(filtersFromForm(),1);};
-function confirmAction(title,text,action="確認"){
+function confirmAction(title,text,action="確認",word=""){
  if(confirmResolve)finishConfirm(false);$("confirmTitle").textContent=title;$("confirmText").textContent=text;$("acceptConfirm").textContent=action;
+ confirmWord=word;$("confirmPhrase").value="";$("confirmPhraseField").hidden=!word;$("acceptConfirm").disabled=!!word;$("acceptConfirm").classList.toggle("danger",!!word);
  $("confirmDialog").showModal();return new Promise(resolve=>{confirmResolve=resolve;$("cancelConfirm").focus();});
 }
-function finishConfirm(result){const resolve=confirmResolve;confirmResolve=null;if($("confirmDialog").open)$("confirmDialog").close();resolve?.(result);}
+function finishConfirm(result){if(result&&confirmWord&&$("confirmPhrase").value.trim()!==confirmWord)return;const resolve=confirmResolve;confirmResolve=null;confirmWord="";$("confirmPhrase").value="";$("confirmPhraseField").hidden=true;$("acceptConfirm").disabled=false;$("acceptConfirm").classList.toggle("danger",false);if($("confirmDialog").open)$("confirmDialog").close();$("confirmText").textContent="";$("confirmTitle").textContent="確認操作";resolve?.(result);}
+$("confirmPhrase").oninput=()=>{$("acceptConfirm").disabled=!!confirmWord&&$("confirmPhrase").value.trim()!==confirmWord;};
 $("cancelConfirm").onclick=$("cancelConfirmX").onclick=()=>finishConfirm(false);$("acceptConfirm").onclick=()=>finishConfirm(true);
 $("confirmDialog").addEventListener("cancel",e=>{e.preventDefault();finishConfirm(false);});
 $("exportBtn").onclick=async()=>{
- if(exportBusy||listBusy||!loadedList||total===0)return;
+ if(exportBusy||listBusy||!loadedList||total===0||listMode==="trash"||lifecycleBusy)return;
  if(total>200){notify("目前篩選超過 200 筆，請縮小日期範圍再匯出。","error");return;}
  const g=epoch,filters={...appliedFilters};if(!await confirmAction("匯出歷史問卷","CSV 會包含目前已套用篩選條件的顧客資料、問卷答案及管理備註。請妥善保存檔案。","下載 CSV")||g!==epoch)return;
  exportBusy=true;listControls();
@@ -200,6 +247,7 @@ function renderDetail(d){
  $("detailTitle").textContent=d.customer_name||"未填姓名";
  $("detailSubtitle").textContent=dateText(d.submitted_at)+" · "+d.id;
  const body=$("detailBody");body.replaceChildren();
+ if(d.deleted_at)body.append(node("div","trash-detail-banner","已移入資源回收桶："+dateText(d.deleted_at)+"。此問卷為唯讀，不納入統計、不得修改追蹤或補發通知。"));
  const basic=section(body,"顧客及清洗服務"),basicGrid=node("dl","detail-fields");
  pair(basicGrid,"姓名／稱呼",d.customer_name);pair(basicGrid,"清洗項目",(d.service_type||[]).join("／"));pair(basicGrid,"其他清洗項目",d.service_type_other);pair(basicGrid,"得知管道",[d.source,d.source_other].filter(Boolean).join("／"));basic.append(basicGrid);
  const answers=section(body,"問卷完整回答"),answerGrid=node("dl","detail-fields");
@@ -211,16 +259,25 @@ function renderDetail(d){
  const buttonGroup=node("div","follow-buttons");buttonGroup.setAttribute("role","group");buttonGroup.setAttribute("aria-label","管理處理狀態");
  for(const [value,label] of Object.entries(statusLabels)){
    if(value==="not_required"&&d.needs_follow_up)continue;
-   const b=node("button","follow-button",label);b.type="button";b.dataset.followState=value;b.setAttribute("aria-pressed",String(detailState===value));b.onclick=()=>{detailState=value;buttonGroup.querySelectorAll("button").forEach(btn=>btn.setAttribute("aria-pressed",String(btn.dataset.followState===value)));updateDetailSave();};buttonGroup.append(b);
+   const b=node("button","follow-button",label);b.type="button";b.dataset.followState=value;b.disabled=!!d.deleted_at;b.setAttribute("aria-pressed",String(detailState===value));b.onclick=()=>{detailState=value;buttonGroup.querySelectorAll("button").forEach(btn=>btn.setAttribute("aria-pressed",String(btn.dataset.followState===value)));updateDetailSave();};buttonGroup.append(b);
  }
  follow.append(buttonGroup);
- const noteLabel=node("label","","管理者備註");noteLabel.htmlFor="followNote";const note=node("textarea");note.id="followNote";note.maxLength=3000;note.rows=5;note.placeholder="例如：聯繫日期、顧客回覆、改善進度";note.value=d.followup_note||"";note.oninput=()=>{count.textContent=note.value.length+" / 3000";updateDetailSave();};const count=node("p","detail-meta",note.value.length+" / 3000");
+ const noteLabel=node("label","","管理者備註");noteLabel.htmlFor="followNote";const note=node("textarea");note.id="followNote";note.maxLength=3000;note.rows=5;note.placeholder="例如：聯繫日期、顧客回覆、改善進度";note.value=d.followup_note||"";note.disabled=!!d.deleted_at;note.oninput=()=>{count.textContent=note.value.length+" / 3000";updateDetailSave();};const count=node("p","detail-meta",note.value.length+" / 3000");
  follow.append(noteLabel,note,count,node("p","detail-meta",d.followup_updated_at?"最近更新："+dateText(d.followup_updated_at):"尚未有管理紀錄。"));
- const ns=section(body,"此問卷通知紀錄"),list=node("div","notice-list");list.style.padding="0";for(const n of d.notifications||[])list.append(notificationRow({...n,response_id:d.id,customer_name:d.customer_name,submitted_at:d.submitted_at},true));if(!list.childElementCount)list.append(node("p","muted","尚無通知紀錄。"));ns.append(list);
+ const ns=section(body,"此問卷通知紀錄"),list=node("div","notice-list");list.style.padding="0";for(const n of d.notifications||[])list.append(notificationRow({...n,can_retry:!d.deleted_at&&n.can_retry,archived:!!d.deleted_at,response_id:d.id,customer_name:d.customer_name,submitted_at:d.submitted_at},true));if(!list.childElementCount)list.append(node("p","muted","尚無通知紀錄。"));ns.append(list);
  $("reloadDetail").hidden=false;updateDetailSave();
 }
-function detailDirty(){return !!(detail&&$("followNote")&&(detailState!==detail.followup_status||$("followNote").value!==(detail.followup_note||"")));}
-function updateDetailSave(){$("saveFollowup").disabled=detailBusy||!detailDirty();$("reloadDetail").disabled=detailBusy||!detail;$("closeDetail").disabled=detailBusy; }
+function detailDirty(){return !!(detail&&!detail.deleted_at&&$("followNote")&&(detailState!==detail.followup_status||$("followNote").value!==(detail.followup_note||"")));}
+function updateDetailSave(){
+ $("saveFollowup").hidden=!!detail?.deleted_at;$("saveFollowup").disabled=detailBusy||lifecycleBusy||!detailDirty();
+ $("reloadDetail").disabled=detailBusy||lifecycleBusy||!detail;$("closeDetail").disabled=detailBusy||lifecycleBusy;
+ $("detailLifecycle").hidden=!detail;$("detailLifecycle").disabled=detailBusy||lifecycleBusy;
+ $("detailLifecycle").textContent=detail?.deleted_at?"還原問卷":"移入回收桶";
+ $("detailPurge").hidden=!detail?.deleted_at;$("detailPurge").disabled=detailBusy||lifecycleBusy;
+}
+$("detailLifecycle").onclick=()=>{if(detail)performLifecycle(detail.deleted_at?"restore":"trash",[detail],true);};
+$("detailPurge").onclick=()=>{if(detail?.deleted_at)performLifecycle("purge",[detail],true);};
+
 async function loadDetail(id){
  if(detailBusy||!token)return;const g=epoch,n=++detailGen;detailBusy=true;detail=null;detailState="";$("detailBody").replaceChildren(node("p","muted","正在讀取問卷…"));$("detailTitle").textContent="問卷詳細紀錄";$("detailSubtitle").textContent="";$("reloadDetail").hidden=true;message("detailMessage");updateDetailSave();
  try{const r=await request("/api/settings",{action:"survey_detail",id});if(g===epoch&&n===detailGen)renderDetail(r.survey);}
@@ -228,11 +285,11 @@ async function loadDetail(id){
  finally{if(g===epoch&&n===detailGen){detailBusy=false;updateDetailSave();}}
 }
 async function openDetail(id){if($("detailDialog").open||detailBusy)return;$("detailDialog").showModal();await loadDetail(id);}
-async function tryCloseDetail(){if(detailBusy)return;if(detailDirty()&&!await confirmAction("尚未儲存","關閉後將放棄目前未儲存的追蹤狀態與備註。","放棄變更"))return;if($("detailDialog").open)$("detailDialog").close();detailGen++;detail=null;$("detailBody").replaceChildren();}
+async function tryCloseDetail(){if(detailBusy||lifecycleBusy)return;if(detailDirty()&&!await confirmAction("尚未儲存","關閉後將放棄目前未儲存的追蹤狀態與備註。","放棄變更"))return;if($("detailDialog").open)$("detailDialog").close();detailGen++;detail=null;$("detailBody").replaceChildren();}
 $("closeDetail").onclick=tryCloseDetail;$("detailDialog").addEventListener("cancel",e=>{e.preventDefault();tryCloseDetail();});
-$("reloadDetail").onclick=async()=>{if(!detail||detailBusy)return;const id=detail.id;if(detailDirty()&&!await confirmAction("重新讀取問卷","重新讀取會放棄尚未儲存的內容。","重新讀取"))return;await loadDetail(id);};
+$("reloadDetail").onclick=async()=>{if(!detail||detailBusy||lifecycleBusy)return;const id=detail.id;if(detailDirty()&&!await confirmAction("重新讀取問卷","重新讀取會放棄尚未儲存的內容。","重新讀取"))return;await loadDetail(id);};
 $("saveFollowup").onclick=async()=>{
- if(!detail||!detailDirty()||detailBusy)return;
+ if(!detail||!detailDirty()||detailBusy||lifecycleBusy)return;
  const g=epoch,n=detailGen,id=detail.id,version=detail.followup_version,status=detailState,note=$("followNote").value;
  detailBusy=true;updateDetailSave();message("detailMessage","正在儲存…");
  // Freeze controls to avoid silently losing edits made while saving.
@@ -255,7 +312,8 @@ function notificationRow(r,inDetail=false){
  const meta=node("small","",r.attempt_count==null?"舊版未記錄次數":"已嘗試 "+r.attempt_count+" 次");if(r.last_error_code)meta.textContent+=" · "+r.last_error_code;state.append(meta);
  const buttons=node("div","button-group");
  if(!inDetail){const b=node("button","btn secondary row-btn","查看問卷");b.type="button";b.onclick=()=>openDetail(r.response_id);buttons.append(b);}
- if(r.can_retry&&!r.in_progress){const b=node("button","btn primary row-btn","補發");b.type="button";b.onclick=()=>retryNotification(r,inDetail,b);buttons.append(b);}
+ if(r.archived)buttons.append(node("small","","回收桶唯讀"));
+ else if(r.can_retry&&!r.in_progress){const b=node("button","btn primary row-btn","補發");b.type="button";b.onclick=()=>retryNotification(r,inDetail,b);buttons.append(b);}
  else if(r.status==="sent")buttons.append(node("small","","不重複發送"));
  else if(!r.in_progress)buttons.append(node("small","","需檢查服務商紀錄"));
  card.append(main,state,buttons);return card;
@@ -280,6 +338,74 @@ async function retryNotification(r,inDetail,button){
  }catch(e){if(!e.stale)notify(e.message,"error");}
  finally{if(g===epoch){retryBusy=false;button.disabled=false;if(inDetail){detailBusy=false;if($("followNote"))$("followNote").disabled=false;$("detailBody").querySelectorAll("[data-follow-state]").forEach(b=>b.disabled=false);updateDetailSave();}}}
 }
+async function performLifecycle(operation, records, fromDetail=false){
+ if(!token||lifecycleBusy||listBusy||detailBusy||retryBusy||!records.length)return;
+ if(fromDetail&&detailDirty()){message("detailMessage","請先儲存追蹤紀錄或重新讀取，再進行刪除。","error");return;}
+ if(records.some(r=>!Number.isInteger(r.lifecycle_version))){notify("資料版本未更新，請重新查詢。","error");return;}
+ const g=epoch, count=records.length, label=operation==="trash"?"移入回收桶":operation==="restore"?"還原":"永久刪除";
+ const whom=count===1?(records[0].customer_name||"未填姓名")+" 的問卷":count+" 筆選取的問卷";
+ const text=operation==="trash"?"將 "+whom+" 移入資源回收桶。原始答案、管理備註及通知紀錄會保留；不再納入統計，也無法補發通知。":operation==="restore"?"將 "+whom+" 還原為有效問卷，原有追蹤與通知紀錄保留；不會自動重送通知。":"將永久刪除 "+whom+" 及其管理備註、通知紀錄。此操作無法透過後台還原，且無法撤回已發出的 Email／LINE。";
+ if(!await confirmAction(label+"問卷",text,label,operation==="purge"?"永久刪除":"")||g!==epoch)return;
+ lifecycleBusy=true;listControls();if(fromDetail){updateDetailSave();if($("followNote"))$("followNote").disabled=true;$("detailBody").querySelectorAll("[data-follow-state]").forEach(b=>b.disabled=true);}
+ try{
+   const result=await request("/api/settings",{action:"change_lifecycle",operation,items:records.map(r=>({id:r.id,version:r.lifecycle_version})),confirmation:label});
+   if(g!==epoch)return;
+   if(fromDetail&&$("detailDialog").open){$("detailDialog").close();detailGen++;detail=null;$("detailBody").replaceChildren();updateDetailSave();}
+   notify("已"+label+" "+result.count+" 筆問卷。","success");
+   selectedRows.clear();
+   if(activeTab==="surveys"||activeTab==="trash"){
+     $("surveyRows").replaceChildren();pageRows=[];loadedList=false;total=0;$("recordCount").textContent="—";$("pageSummary").textContent="—";
+   } else if(activeTab==="notifications") $("notifyRows").replaceChildren();
+   // Only refresh after an explicit write. If initiated from notifications, refresh that view.
+   await Promise.all([loadOverview(true),activeTab==="surveys"||activeTab==="trash"?loadList(appliedFilters,1):activeTab==="notifications"?loadNotifications():Promise.resolve()]);
+ }catch(e){if(!e.stale){notify(e.message,"error");if(fromDetail)message("detailMessage",e.message,"error");else message("listMessage",e.message,"error");}}
+ finally{if(g===epoch){lifecycleBusy=false;listControls();if(fromDetail){if($("followNote"))$("followNote").disabled=!!detail?.deleted_at;$("detailBody").querySelectorAll("[data-follow-state]").forEach(b=>b.disabled=!!detail?.deleted_at);updateDetailSave();}}}
+}
+function pct(n,d){return Number(d)>0?(Number(n||0)*100/Number(d)).toFixed(1)+"%":"—";}
+function avg(v){return v==null?"—":Number(v).toFixed(2);}
+function sampleCount(n){return "n="+fmtNum.format(Number(n||0));}
+function measure(v,n){const e=node("div","",v);e.append(node("small","",sampleCount(n)));return e;}
+function clearAnalysis(){
+ $("analysisResults").hidden=true;["monthlyBars","distributionBars","qualityBars","serviceBars","monthlyStats","serviceStats"].forEach(id=>$(id).replaceChildren());message("analysisMessage");
+ ["analysisTotal","analysisQ1","analysisQ2","analysisQ3","analysisQ4","analysisQ5","analysisFlagged","analysisQ1Count","analysisQ2Count","analysisQ3Count","analysisQ4Count","analysisQ5Count","analysisPeriod"].forEach(id=>$(id).textContent="—");
+}
+function barRow(label,value,ratio,tone=""){
+ const row=node("div","bar-entry"),track=node("div","bar-track"),fill=node("div","bar-fill"+(tone?" "+tone:""));
+ fill.style.width=Math.max(0,Math.min(100,Number(ratio)||0))+"%";track.append(fill);track.setAttribute("aria-hidden","true");row.append(node("span","bar-caption",label),track,node("span","bar-value",value));return row;
+}
+function analysisRow(container,r,first,service){
+ const row=node("tr");for(const cell of [first,fmtNum.format(r.total||0),measure(pct(r.positive_q1,r.count_q1),r.count_q1),measure(avg(r.avg_q3),r.count_q3),measure(avg(r.avg_q4_5),r.count_q4_5),measure(avg(r.avg_q4_10),r.count_q4_10),...(service?[fmtNum.format(r.flagged||0)]:[])]){
+   const td=node("td");if(cell instanceof Node)td.append(cell);else td.textContent=cell;row.append(td);
+ }container.append(row);
+}
+function renderAnalytics(a){
+ const o=a.summary||{},monthly=a.monthly||[],services=a.services||[],distribution=a.q1_distribution||[];
+ $("analysisResults").hidden=false;
+ $("analysisPeriod").textContent=monthly.length?monthly[0].month+" ～ "+monthly.at(-1).month+"（含本月，台灣時間）":"所選期間";
+ $("analysisTotal").textContent=fmtNum.format(o.total||0);$("analysisFlagged").textContent="原始需關注 "+fmtNum.format(o.flagged||0)+" 筆";
+ $("analysisQ1").textContent=pct(o.positive_q1,o.count_q1);$("analysisQ1Count").textContent=sampleCount(o.count_q1)+" · 已回答 Q1";
+ $("analysisQ2").textContent=pct(o.positive_q2,o.count_q2);$("analysisQ2Count").textContent=sampleCount(o.count_q2)+" · 已回答 Q2";
+ $("analysisQ3").textContent=o.avg_q3==null?"—":avg(o.avg_q3)+"/5";$("analysisQ3Count").textContent=sampleCount(o.count_q3)+" · 五分制";
+ $("analysisQ4").textContent=o.avg_q4_5==null?"—":avg(o.avg_q4_5)+"/5";$("analysisQ4Count").textContent=sampleCount(o.count_q4_5)+" · 舊版 "+(o.avg_q4_10==null?"—":avg(o.avg_q4_10)+"/10")+" ("+sampleCount(o.count_q4_10)+")";
+ $("analysisQ5").textContent=pct(o.positive_q5,o.count_q5);$("analysisQ5Count").textContent=sampleCount(o.count_q5)+" · 回答「一定會」";
+ ["monthlyBars","distributionBars","qualityBars","serviceBars","monthlyStats","serviceStats"].forEach(id=>$(id).replaceChildren());
+ const max=Math.max(1,...monthly.map(r=>Number(r.total)||0));
+ for(const r of monthly){$("monthlyBars").append(barRow(r.month,fmtNum.format(r.total||0)+" 筆",Number(r.total||0)*100/max));analysisRow($("monthlyStats"),r,r.month,false);$("qualityBars").append(barRow(r.month,pct(r.positive_q1,r.count_q1)+" · "+sampleCount(r.count_q1),Number(r.count_q1)>0?Number(r.positive_q1)*100/Number(r.count_q1):0));}
+ for(const r of distribution){$("distributionBars").append(barRow(r.label,fmtNum.format(r.total||0)+" · "+pct(r.total,o.count_q1),Number(o.count_q1)>0?Number(r.total)*100/Number(o.count_q1):0,r.sort>3?"negative":r.sort===3?"neutral":""));}
+ for(const r of services){analysisRow($("serviceStats"),r,r.service,true);$("serviceBars").append(barRow(r.service,pct(r.positive_q1,r.count_q1)+" · "+sampleCount(r.count_q1),Number(r.count_q1)>0?Number(r.positive_q1)*100/Number(r.count_q1):0));}
+}
+async function loadAnalytics(months=analysisMonths){
+ if(analysisBusy||!token||![3,6,12].includes(months))return;const g=epoch;analysisBusy=true;$("refreshAnalytics").disabled=true;document.querySelectorAll("[data-months]").forEach(b=>b.disabled=true);
+ message("analysisMessage","正在讀取統計…");
+ try{
+   const r=await request("/api/settings?view=analytics&months="+months);renderAnalytics(r.analytics);analysisMonths=months;
+   document.querySelectorAll("[data-months]").forEach(b=>{const isActive=Number(b.dataset.months)===months;b.classList.toggle("active",isActive);b.setAttribute("aria-pressed",String(isActive));});
+   message("analysisMessage",Number(r.analytics.summary?.total)===0?"此期間尚無有效問卷；未填答的平均與比例顯示為 —。":"");
+ }catch(e){if(!e.stale)message("analysisMessage",e.message+"（如有舊分析，仍顯示原期間）","error");}
+ finally{if(g===epoch){analysisBusy=false;$("refreshAnalytics").disabled=false;document.querySelectorAll("[data-months]").forEach(b=>b.disabled=false);}}
+}
+document.querySelectorAll("[data-months]").forEach(b=>b.onclick=()=>loadAnalytics(Number(b.dataset.months)));
+$("refreshAnalytics").onclick=()=>loadAnalytics();
 function settingValues(){const o={};for(const key of settingKeys){const e=$(key);o[key]=e.type==="checkbox"?e.checked:e.value;}return o;}
 function settingsDirty(){return settingsLoaded&&settingsBaseline!==null&&JSON.stringify(settingValues())!==settingsBaseline;}
 function settingsControls(){for(const key of settingKeys)$(key).disabled=settingsBusy||!settingsLoaded;$("reloadSettings").disabled=settingsBusy;$("saveSettings").disabled=settingsBusy||!settingsLoaded;if(settingsLoaded&&!settingsBusy){$("lineQuietStart").disabled=$("lineQuietEnd").disabled=!$("lineQuietHoursEnabled").checked;}}
@@ -296,5 +422,5 @@ $("settingsForm").onsubmit=async e=>{
  catch(err){if(!err.stale)message("settingsMessage",err.message,"error");}
  finally{if(g===epoch){settingsBusy=false;settingsControls();}}
 };
-listControls();settingsControls();
+updateListMode();settingsControls();
 })();

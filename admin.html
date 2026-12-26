@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="assets/admin.css">
   <script src="assets/admin.js" defer></script>
 </head>
+<link href="https://res.cloudinary.com/dijzndzw2/image/upload/v1757176751/logo-3_hddq08.png" rel="icon" type="image/png"/>
 <body>
   <main id="loginView" class="login-screen">
     <section class="signin-brand">
@@ -17,7 +18,7 @@
       <div class="brand-name">自然大叔 <small>清洗服務</small></div>
       <div class="brand-hero">
         <h1>顧客回饋<br>管理後台</h1>
-        <p>歷史問卷・追蹤紀錄・通知管理</p>
+        <p>歷史問卷・數據分析・通知管理</p>
       </div>
       <div class="signin-footer">自然大叔　顧客回饋管理系統</div>
     </section>
@@ -40,13 +41,15 @@
       <div class="sidebar-brand"><span class="brand-mark">自</span><div><strong>自然大叔</strong><small>顧客回饋管理</small></div></div>
       <nav aria-label="管理功能" class="navigation">
         <button type="button" data-tab="surveys" class="nav-btn active"><span class="nav-icon" aria-hidden="true">▤</span>歷史問卷</button>
+        <button type="button" data-tab="analytics" class="nav-btn"><span class="nav-icon" aria-hidden="true">▥</span>數據分析</button>
+        <button type="button" data-tab="trash" class="nav-btn"><span class="nav-icon" aria-hidden="true">▧</span>資源回收桶</button>
         <button type="button" data-tab="notifications" class="nav-btn"><span class="nav-icon" aria-hidden="true">◉</span>通知紀錄</button>
         <button type="button" data-tab="settings" class="nav-btn"><span class="nav-icon" aria-hidden="true">⚙</span>通知設定</button>
       </nav>
       <div class="sidebar-bottom">
         <a class="nav-link" href="index.html">開啟顧客問卷 ↗</a>
         <button type="button" class="nav-btn logout" id="logoutBtn"><span aria-hidden="true">↪</span>安全登出</button>
-        <small>Data Rev4</small>
+        <small>Data Rev5</small>
       </div>
     </aside>
     <main class="content">
@@ -56,15 +59,16 @@
       </header>
 
       <section id="surveysPanel" class="tab-panel">
-        <section class="metrics" aria-label="問卷總覽">
-          <article class="metric"><div class="metric-label">累計回覆</div><strong id="totalMetric">—</strong><small>所有歷史問卷</small></article>
+        <section id="overviewMetrics" class="metrics" aria-label="問卷總覽">
+          <article class="metric"><div class="metric-label">累計回覆</div><strong id="totalMetric">—</strong><small>有效問卷（不含回收桶）</small></article>
           <article class="metric"><div class="metric-label">本月回覆</div><strong id="monthMetric">—</strong><small>台灣時間</small></article>
           <article class="metric"><div class="metric-label">Q3 服務表現</div><strong id="q3Metric">—</strong><small id="q3Note">五分制</small></article>
           <article class="metric"><div class="metric-label">Q4 推薦意願</div><strong id="q4Metric">—</strong><small id="q4Note">五分制</small></article>
           <article class="metric metric-attention"><div class="metric-label">待追蹤問卷</div><strong id="openMetric">—</strong><small>待處理＋處理中</small><button class="text-btn" id="attentionMetric" type="button">查看待追蹤 →</button></article>
         </section>
-        <div class="summary-line"><span id="satisfactionSummary">Q1 滿意比例 —</span><span id="legacySummary">舊版 Q4 十分制 —</span><button class="text-btn" id="refreshOverview" type="button">更新總覽</button></div>
+        <div id="overviewSummary" class="summary-line"><span id="satisfactionSummary">Q1 滿意比例 —</span><span id="legacySummary">舊版 Q4 十分制 —</span><button class="text-btn" id="refreshOverview" type="button">更新總覽</button></div>
 
+        <div id="trashNotice" class="notice-bar trash-notice" hidden>回收桶保留完整問卷、備註及通知紀錄，不計入統計。還原後重新納入；永久刪除不可復原，且不會撤回已寄出的通知。</div>
         <section class="card search-card">
           <div class="card-header"><div><h2>問卷搜尋</h2><p>依姓名、服務、日期與處理狀態查詢。</p></div><button type="button" class="btn secondary" id="resetFilters">清除篩選</button></div>
           <form id="filterForm" class="filter-form" novalidate>
@@ -74,21 +78,55 @@
             <div class="field"><label id="q1Label">Q1 滿意程度</label><div class="select" data-select="q1" data-label="q1Label"></div></div>
             <div class="field"><label id="q3Label">Q3 評分</label><div class="select" data-select="q3" data-label="q3Label"></div></div>
             <div class="field"><label id="q4Label">Q4 評分</label><div class="select" data-select="q4" data-label="q4Label"></div></div>
-            <div class="field"><label for="filterFrom">開始日期</label><input id="filterFrom" name="from" placeholder="YYYY-MM-DD" maxlength="10" inputmode="numeric" autocomplete="off"></div>
-            <div class="field"><label for="filterTo">結束日期</label><input id="filterTo" name="to" placeholder="YYYY-MM-DD" maxlength="10" inputmode="numeric" autocomplete="off"></div>
+            <div class="field"><label for="filterFrom">送出開始日期</label><input id="filterFrom" name="from" placeholder="YYYY-MM-DD" maxlength="10" inputmode="numeric" autocomplete="off"></div>
+            <div class="field"><label for="filterTo">送出結束日期</label><input id="filterTo" name="to" placeholder="YYYY-MM-DD" maxlength="10" inputmode="numeric" autocomplete="off"></div>
             <div class="filter-actions"><button class="btn primary" id="searchBtn" type="submit">查詢問卷</button></div>
           </form>
         </section>
 
         <section class="card table-card">
-          <div class="card-header list-head"><div><h2>問卷紀錄 <span class="count-badge" id="recordCount">—</span></h2><p id="listCaption">依問卷送出時間排序（最新在前）</p></div>
+          <div class="card-header list-head"><div><h2><span id="listTitle">問卷紀錄</span> <span class="count-badge" id="recordCount">—</span></h2><p id="listCaption">依問卷送出時間排序（最新在前）</p></div>
             <div class="button-group"><button class="btn secondary" id="refreshList" type="button">重新整理</button><button class="btn secondary export-btn" id="exportBtn" type="button" disabled>↓ 匯出 CSV</button></div>
           </div>
+          <div class="batch-bar"><label class="check-control"><input type="checkbox" id="selectPage" aria-label="選取本頁全部問卷"><span class="check-ui"></span><span>選取本頁</span></label><span class="muted" id="selectedCount" role="status">已選 0 筆</span><div class="button-group batch-actions"><button type="button" id="batchTrash" class="btn danger-outline" disabled>移入回收桶</button><button type="button" id="batchRestore" class="btn secondary" disabled hidden>還原所選</button><button type="button" id="batchPurge" class="btn danger" disabled hidden>永久刪除</button></div></div>
           <p class="message list-message" id="listMessage" role="status"></p>
-          <div class="table-scroll"><table class="survey-table"><thead><tr><th>送出時間／顧客</th><th>清洗項目</th><th>Q1 滿意度</th><th>Q3 表現</th><th>Q4 推薦</th><th>追蹤狀態</th><th><span class="sr-only">操作</span></th></tr></thead><tbody id="surveyRows"></tbody></table></div>
-          <div id="emptyState" class="empty" hidden><strong>沒有符合條件的問卷</strong><p>試著調整搜尋條件或清除篩選。</p></div>
+          <div class="table-scroll"><table class="survey-table"><thead><tr><th class="check-col"><span class="sr-only">選取</span></th><th id="listDateHeader">送出時間／顧客</th><th>清洗項目</th><th>Q1 滿意度</th><th>Q3 表現</th><th>Q4 推薦</th><th>追蹤狀態</th><th><span class="sr-only">操作</span></th></tr></thead><tbody id="surveyRows"></tbody></table></div>
+          <div id="emptyState" class="empty" hidden><strong id="emptyTitle">沒有符合條件的問卷</strong><p>試著調整搜尋條件或清除篩選。</p></div>
           <footer class="pagination"><span id="pageSummary">—</span><div class="button-group"><button class="btn ghost" id="prevPage" type="button" disabled>‹ 上一頁</button><span class="page-index" id="pageIndex">1</span><button class="btn ghost" id="nextPage" type="button" disabled>下一頁 ›</button></div></footer>
         </section>
+      </section>
+
+      <section id="analyticsPanel" class="tab-panel" hidden>
+        <section class="card analysis-toolbar">
+          <div class="card-header"><div><h2>服務品質分析</h2><p>依台灣日曆月份統計；只納入有效問卷，不包含資源回收桶。</p></div><div class="button-group"><div class="period-choice" role="group" aria-label="分析期間"><button class="period-btn" type="button" data-months="3" aria-pressed="false">3 個月</button><button class="period-btn active" type="button" data-months="6" aria-pressed="true">6 個月</button><button class="period-btn" type="button" data-months="12" aria-pressed="false">12 個月</button></div><button type="button" class="btn secondary" id="refreshAnalytics">更新分析</button></div></div>
+          <p id="analysisMessage" class="message list-message" role="status"></p>
+        </section>
+        <div id="analysisResults" hidden>
+          <div class="analysis-range" id="analysisPeriod"></div>
+          <section class="metrics analysis-metrics" aria-label="品質指標">
+            <article class="metric"><div class="metric-label">有效問卷</div><strong id="analysisTotal">—</strong><small id="analysisFlagged">需關注 —</small></article>
+            <article class="metric"><div class="metric-label">Q1 滿意比例</div><strong id="analysisQ1">—</strong><small id="analysisQ1Count">—</small></article>
+            <article class="metric"><div class="metric-label">Q2 專業比例</div><strong id="analysisQ2">—</strong><small id="analysisQ2Count">—</small></article>
+            <article class="metric"><div class="metric-label">Q3 服務表現</div><strong id="analysisQ3">—</strong><small id="analysisQ3Count">—</small></article>
+            <article class="metric"><div class="metric-label">Q4 推薦意願</div><strong id="analysisQ4">—</strong><small id="analysisQ4Count">—</small></article>
+            <article class="metric"><div class="metric-label">Q5 一定會再次委託</div><strong id="analysisQ5">—</strong><small id="analysisQ5Count">—</small></article>
+          </section>
+          <div class="analysis-grid">
+            <section class="card chart-card"><div class="card-header"><div><h2>每月回覆趨勢</h2><p>各月份收到的有效問卷數</p></div></div><div class="chart-body" id="monthlyBars"></div></section>
+            <section class="card chart-card"><div class="card-header"><div><h2>Q1 滿意度分布</h2><p>以有回答 Q1 的問卷為分母</p></div></div><div class="chart-body" id="distributionBars"></div></section>
+          </div>
+          <div class="analysis-grid">
+            <section class="card chart-card"><div class="card-header"><div><h2>每月 Q1 滿意比例</h2><p>百分比及有效填答數 n，未填答顯示 —</p></div></div><div class="chart-body" id="qualityBars"></div></section>
+            <section class="card chart-card"><div class="card-header"><div><h2>各清洗項目滿意比例</h2><p>有效 Q1 填答者中的滿意比例；複選服務分別計入</p></div></div><div class="chart-body service-chart" id="serviceBars"></div></section>
+          </div>
+          <section class="card"><div class="card-header"><div><h2>每月服務品質趨勢</h2><p>平均評分不包含未填答；舊版 Q4 十分制分開呈現。</p></div></div>
+            <div class="table-scroll"><table class="analysis-table"><thead><tr><th>月份</th><th>有效問卷</th><th>Q1 滿意比例</th><th>Q3 表現 /5</th><th>Q4 新版 /5</th><th>Q4 舊版 /10</th></tr></thead><tbody id="monthlyStats"></tbody></table></div>
+          </section>
+          <section class="card"><div class="card-header"><div><h2>各清洗項目比較</h2><p>複選清洗項目分別計入各項；未選清洗項目的問卷不納入此比較。</p></div></div>
+            <div class="table-scroll"><table class="analysis-table"><thead><tr><th>清洗項目</th><th>回覆數</th><th>Q1 滿意比例</th><th>Q3 表現 /5</th><th>Q4 新版 /5</th><th>Q4 舊版 /10</th><th>需關注</th></tr></thead><tbody id="serviceStats"></tbody></table></div>
+          </section>
+          <p class="analysis-foot">滿意比例＝「非常滿意＋滿意」÷ Q1 有效填答；專業比例＝「非常專業＋專業」÷ Q2 有效填答。低樣本或未填答的項目請配合樣本數判讀。需關注依原始問卷的低評分標記計算，包含已完成追蹤的紀錄。</p>
+        </div>
       </section>
 
       <section id="notificationsPanel" class="tab-panel" hidden>
@@ -123,12 +161,12 @@
   <dialog id="detailDialog" class="dialog detail-dialog" aria-labelledby="detailTitle">
     <div class="dialog-header"><div><h2 id="detailTitle">問卷詳細紀錄</h2><p id="detailSubtitle" class="muted"></p></div><button class="icon-button" id="closeDetail" type="button" aria-label="關閉">×</button></div>
     <div id="detailBody" class="dialog-body"><p id="detailLoading" class="muted">正在讀取…</p></div>
-    <div class="dialog-footer"><p class="message" id="detailMessage" role="status"></p><div class="button-group"><button type="button" class="btn secondary" id="reloadDetail" hidden>重新讀取</button><button type="button" class="btn primary" id="saveFollowup" disabled>儲存追蹤紀錄</button></div></div>
+    <div class="dialog-footer"><p class="message" id="detailMessage" role="status"></p><div class="button-group"><button type="button" class="btn danger-outline" id="detailLifecycle" hidden>移入回收桶</button><button type="button" class="btn danger" id="detailPurge" hidden>永久刪除</button><button type="button" class="btn secondary" id="reloadDetail" hidden>重新讀取</button><button type="button" class="btn primary" id="saveFollowup" disabled>儲存追蹤紀錄</button></div></div>
   </dialog>
 
   <dialog id="confirmDialog" class="dialog confirm-dialog" aria-labelledby="confirmTitle">
     <div class="dialog-header"><div><h2 id="confirmTitle">確認操作</h2></div><button class="icon-button" id="cancelConfirmX" aria-label="取消" type="button">×</button></div>
-    <div class="dialog-body"><p id="confirmText"></p></div>
+    <div class="dialog-body"><p id="confirmText"></p><div id="confirmPhraseField" class="field confirm-phrase" hidden><label for="confirmPhrase">請輸入「永久刪除」以確認</label><input type="text" id="confirmPhrase" maxlength="12" autocomplete="off" spellcheck="false" placeholder="永久刪除"></div></div>
     <div class="dialog-footer"><p></p><div class="button-group"><button type="button" class="btn secondary" id="cancelConfirm">取消</button><button type="button" class="btn primary" id="acceptConfirm">確認</button></div></div>
   </dialog>
   <div id="toast" class="toast" role="status" hidden></div>

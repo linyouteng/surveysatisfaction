@@ -9,6 +9,8 @@ import { getStore } from "@netlify/blobs";
 import { listNotifications, deliverNotification } from "../lib/notification-delivery.js";
 import { SurveyError } from "../lib/survey-data.js";
 import { overview, surveyRows, surveyDetail, updateFollowup, exportSurveys } from "../lib/survey-management.js";
+import { changeLifecycle } from "../lib/survey-lifecycle.js";
+import { analytics } from "../lib/survey-analytics.js";
 
 const SETTINGS_KEY = "notification-settings";
 
@@ -38,6 +40,7 @@ export default async (req) => {
     if (req.method === "GET") {
       const url = new URL(req.url);
       if (url.searchParams.get("view") === "overview") return json({ok:true,overview:await overview()});
+      if (url.searchParams.get("view") === "analytics") return json({ok:true,analytics:await analytics(Number(url.searchParams.get("months") ?? 6))});
       if (url.searchParams.get("view") === "notifications") {
         return json({ok:true, notifications:await listNotifications(url.searchParams.get("filter")==="attention")});
       }
@@ -65,6 +68,12 @@ export default async (req) => {
     const exact = (...keys) => body && typeof body === "object" && !Array.isArray(body) && Object.keys(body).length === keys.length && keys.every(key=>Object.hasOwn(body,key));
     if (body?.action === "list_surveys" && exact("action","filters","page")) {
       return json({ok:true,...await surveyRows(body.filters,body.page)});
+    }
+    if (body?.action === "list_trash" && exact("action","filters","page")) {
+      return json({ok:true,...await surveyRows(body.filters,body.page,false,true)});
+    }
+    if (body?.action === "change_lifecycle" && exact("action","operation","items","confirmation")) {
+      return json({ok:true,...await changeLifecycle(body.operation,body.items,body.confirmation)});
     }
     if (body?.action === "survey_detail" && exact("action","id")) {
       return json({ok:true,survey:await surveyDetail(body.id)});

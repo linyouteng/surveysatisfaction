@@ -44,22 +44,25 @@ export async function overview() {
       count(*) FILTER (WHERE r.q1 IN ('非常滿意','滿意'))::integer AS positive_q1,
       count(r.q1)::integer AS count_q1
     FROM survey_app.survey_responses r LEFT JOIN survey_app.survey_followups f ON f.response_id=r.id
+    WHERE r.deleted_at IS NULL
   `);
   return row;
 }
 const PAGE_SIZE=20, EXPORT_LIMIT=200;
-export async function surveyRows(raw, page=1, exportMode=false) {
+export async function surveyRows(raw, page=1, exportMode=false, trashed=false) {
   const f=validateFilters(raw);
+  if(typeof trashed!=="boolean" || (exportMode&&trashed)) throw bad("問卷檢視模式無效。");
   if(!Number.isInteger(page)||page<1||page>100000) throw bad("頁碼無效。");
   const limit=exportMode?EXPORT_LIMIT:PAGE_SIZE, offset=exportMode?0:(page-1)*PAGE_SIZE;
   // Parameters are always bound, including search text, dates and enum values.
   // Filter/total are computed against a single snapshot; only page rows retrieve full text.
   const [result]=await withRetry(sql=>sql`
     WITH filtered AS MATERIALIZED (
-      SELECT r.id,r.submitted_at,
+      SELECT r.id,r.submitted_at,r.deleted_at,
         COALESCE(f.status,CASE WHEN r.needs_follow_up THEN 'pending' ELSE 'not_required' END) AS followup_status
       FROM survey_app.survey_responses r LEFT JOIN survey_app.survey_followups f ON f.response_id=r.id
-      WHERE (${f.search}::text='' OR strpos(lower(COALESCE(r.customer_name,'')),lower(${f.search}::text))>0
+      WHERE (r.deleted_at IS NOT NULL)=${trashed}::boolean
+        AND (${f.search}::text='' OR strpos(lower(COALESCE(r.customer_name,'')),lower(${f.search}::text))>0
              OR strpos(r.id::text,lower(${f.search}::text))>0)
         AND (${f.service}::text='' OR r.service_type ? ${f.service}::text)
         AND (${f.q1}::text='' OR r.q1=${f.q1}::text)
@@ -71,9 +74,9 @@ export async function surveyRows(raw, page=1, exportMode=false) {
           CASE WHEN ${f.state}::text='attention' THEN COALESCE(f.status,CASE WHEN r.needs_follow_up THEN 'pending' ELSE 'not_required' END) IN ('pending','in_progress')
           ELSE COALESCE(f.status,CASE WHEN r.needs_follow_up THEN 'pending' ELSE 'not_required' END)=${f.state}::text END)
     ), page_ids AS (
-      SELECT * FROM filtered ORDER BY submitted_at DESC,id DESC LIMIT ${limit} OFFSET ${offset}
+      SELECT * FROM filtered ORDER BY COALESCE(deleted_at,submitted_at) DESC,id DESC LIMIT ${limit} OFFSET ${offset}
     ), page_rows AS (
-      SELECT r.id,r.submitted_at,r.customer_name,r.service_type,r.service_type_other,r.q1,r.q3_score,r.q4_score,r.q4_scale,r.q4_label,
+      SELECT r.id,r.submitted_at,r.deleted_at,r.lifecycle_version,r.customer_name,r.service_type,r.service_type_other,r.q1,r.q3_score,r.q4_score,r.q4_scale,r.q4_label,
         r.needs_follow_up,p.followup_status,
         CASE WHEN ${exportMode}::boolean THEN r.source END AS source,
         CASE WHEN ${exportMode}::boolean THEN r.source_other END AS source_other,
@@ -92,21 +95,21 @@ export async function surveyRows(raw, page=1, exportMode=false) {
       LEFT JOIN survey_app.survey_notifications l ON l.response_id=p.id AND l.channel='line'
     )
     SELECT (SELECT count(*)::integer FROM filtered) AS total,
-      COALESCE((SELECT jsonb_agg(to_jsonb(page_rows) ORDER BY submitted_at DESC,id DESC) FROM page_rows),'[]'::jsonb) AS rows
+      COALESCE((SELECT jsonb_agg(to_jsonb(page_rows) ORDER BY COALESCE(deleted_at,submitted_at) DESC,id DESC) FROM page_rows),'[]'::jsonb) AS rows
   `);
   return {...result,page,pageSize:limit};
 }
 export async function surveyDetail(id) {
   id=idOf(id);
   const [row]=await withRetry(sql=>sql`
-    SELECT r.id,r.submitted_at,r.customer_name,r.service_type,r.service_type_other,r.source,r.source_other,r.q1,r.q2,r.q2_extra,
+    SELECT r.id,r.submitted_at,r.deleted_at,r.lifecycle_version,r.customer_name,r.service_type,r.service_type_other,r.source,r.source_other,r.q1,r.q2,r.q2_extra,
       r.q3_score,r.q4_score,r.q4_scale,r.q4_label,r.q5,r.q6,r.needs_follow_up,r.follow_up_reasons,
       COALESCE(f.status,CASE WHEN r.needs_follow_up THEN 'pending' ELSE 'not_required' END) AS followup_status,
       COALESCE(f.note,'') AS followup_note,COALESCE(f.version,0) AS followup_version,f.updated_at AS followup_updated_at,
       COALESCE((SELECT jsonb_agg(jsonb_build_object('channel',n.channel,'status',n.status,'attempt_count',n.attempt_count,
          'last_error_code',n.last_error_code,'updated_at',n.updated_at,'attempted_at',n.attempted_at,
          'in_progress',(n.claim_token IS NOT NULL AND n.claim_until>now()),
-         'can_retry',(n.claim_token IS NULL AND (
+         'can_retry',(r.deleted_at IS NULL AND n.claim_token IS NULL AND (
            (n.status='pending' AND n.attempt_count=0) OR (n.status='failed' AND n.attempt_count IS NOT NULL) OR
            n.status IN ('skipped_disabled','skipped_missing_env','skipped_quiet_hours')
          ))) ORDER BY n.channel) FROM survey_app.survey_notifications n WHERE n.response_id=r.id),'[]'::jsonb) AS notifications
@@ -122,21 +125,23 @@ export async function updateFollowup({id,status,note,version}) {
   note=note.trim();
   // Optimistic CAS protects another admin's changes. No blind retry of writes after timeout.
   const rows=await sqlForAttempt()`
-    WITH changed AS (
+    WITH eligible AS MATERIALIZED (
+      SELECT id,needs_follow_up FROM survey_app.survey_responses WHERE id=${id}::uuid AND deleted_at IS NULL FOR UPDATE
+    ), changed AS (
       UPDATE survey_app.survey_followups f SET status=${status},note=${note},version=f.version+1,updated_at=now()
-      FROM survey_app.survey_responses r
+      FROM eligible r
       WHERE f.response_id=${id}::uuid AND r.id=f.response_id AND f.version=${version}::integer
         AND ${version}::integer>0 AND (${status}::text<>'not_required' OR NOT r.needs_follow_up)
       RETURNING f.status,f.note,f.version,f.updated_at
     ), created AS (
       INSERT INTO survey_app.survey_followups(response_id,status,note)
-      SELECT r.id,${status},${note} FROM survey_app.survey_responses r
+      SELECT r.id,${status},${note} FROM eligible r
       WHERE r.id=${id}::uuid AND ${version}::integer=0 AND (${status}::text<>'not_required' OR NOT r.needs_follow_up)
       ON CONFLICT (response_id) DO NOTHING RETURNING status,note,version,updated_at
     )
     SELECT * FROM changed UNION ALL SELECT * FROM created
   `;
-  if(!rows.length) throw new SurveyError("followup_conflict",409,"資料可能已被更新，或此筆低評分須保留追蹤。請重新讀取問卷再確認。");
+  if(!rows.length) throw new SurveyError("followup_conflict",409,"資料可能已被更新、移入回收桶，或此筆低評分須保留追蹤。請重新讀取問卷再確認。");
   return rows[0];
 }
 const labels={not_required:"無須追蹤",pending:"待處理",in_progress:"處理中",completed:"已完成"};

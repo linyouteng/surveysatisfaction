@@ -83,11 +83,12 @@ export async function deliverNotification(id, channel, manual) {
     await withRetry(sql => sql`UPDATE survey_app.survey_notifications
       SET status=${eligibility}, updated_at=now()
       WHERE response_id=${id}::uuid AND channel=${channel}
-        AND status='pending' AND attempt_count=0 AND claim_token IS NULL`);
+        AND status='pending' AND attempt_count=0 AND claim_token IS NULL
+        AND EXISTS(SELECT 1 FROM survey_app.survey_responses r WHERE r.id=response_id AND r.deleted_at IS NULL)`);
     return eligibility;
   }
-  const rows = await withRetry(sql => sql`SELECT * FROM survey_app.survey_responses WHERE id=${id}::uuid`);
-  if (rows.length !== 1) throw manualError("找不到此筆問卷。");
+  const rows = await withRetry(sql => sql`SELECT * FROM survey_app.survey_responses WHERE id=${id}::uuid AND deleted_at IS NULL`);
+  if (rows.length !== 1) { if(manual) throw manualError("此問卷已移除或不存在，禁止補發。"); return "pending"; }
   const row = rows[0];
   const data = fromRow(row);
   const q4 = getRecommendationInfo(data);
@@ -96,10 +97,13 @@ export async function deliverNotification(id, channel, manual) {
   const request = makeRequest(channel,content);
   const token = randomUUID(), retryKey = randomUUID();
   // One atomic claim; a concurrent request cannot send. No automatic re-claim after a possibly sent request.
-  const claimed = await sqlForAttempt()`UPDATE survey_app.survey_notifications
+  const claimed = await sqlForAttempt()`WITH active_response AS MATERIALIZED (
+      SELECT id FROM survey_app.survey_responses WHERE id=${id}::uuid AND deleted_at IS NULL FOR UPDATE
+    ) UPDATE survey_app.survey_notifications
     SET status='pending', claim_token=${token}::uuid, claim_until=now()+interval '2 minutes',
         retry_key=${retryKey}::uuid, last_error_code=NULL, updated_at=now()
-    WHERE response_id=${id}::uuid AND channel=${channel}
+    FROM active_response r
+    WHERE response_id=r.id AND response_id=${id}::uuid AND channel=${channel}
       AND (claim_token IS NULL OR claim_until < now())
       AND (
         (status='pending' AND attempt_count=0 AND claim_token IS NULL)
@@ -117,7 +121,8 @@ export async function deliverNotification(id, channel, manual) {
     // Do not send if the database acknowledgement is lost; a claim may require review.
     const updated = await sqlForAttempt()`UPDATE survey_app.survey_notifications
       SET attempt_count=COALESCE(attempt_count,0)+1, attempted_at=now(), updated_at=now()
-      WHERE response_id=${id}::uuid AND channel=${channel} AND claim_token=${token}::uuid AND claim_until>now()
+      WHERE response_id=${id}::uuid AND channel=${channel} AND claim_token=${token}::uuid AND claim_until>clock_timestamp()
+      AND EXISTS(SELECT 1 FROM survey_app.survey_responses r WHERE r.id=response_id AND r.deleted_at IS NULL)
       RETURNING response_id`;
     if(!updated.length) throw new Error("notification claim unavailable");
   }
@@ -155,7 +160,7 @@ export async function listNotifications(attention = false) {
         n.status IN ('skipped_disabled','skipped_missing_env','skipped_quiet_hours')
       )) AS can_retry
     FROM survey_app.survey_notifications n JOIN survey_app.survey_responses r ON r.id=n.response_id
-    WHERE (NOT ${attention}::boolean OR n.status IN ('pending','failed','unknown','skipped_quiet_hours'))
+    WHERE r.deleted_at IS NULL AND (NOT ${attention}::boolean OR n.status IN ('pending','failed','unknown','skipped_quiet_hours'))
     ORDER BY n.updated_at DESC,n.response_id,n.channel LIMIT 60`);
   return rows;
 }
